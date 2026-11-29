@@ -733,6 +733,8 @@ func run() (runErr error) {
 		return err
 	}
 	mux := http.NewServeMux()
+	deletion := accountDeletionService{store: store, agent: agent, coversDirectory: albumCoversDir, photosDirectory: authorPhotosDir}
+	deletion.registerRoutes(mux, auth)
 	mux.Handle("GET /api/agent/capabilities", requireAuth(auth, store, http.HandlerFunc(agent.capabilities)))
 	mux.Handle("/api/agent/", requirePermission(auth, store, permissionAgentUse, http.HandlerFunc(agent.serve)))
 	mux.HandleFunc("GET /api/agent-internal/users/{userId}", agent.internalAccess)
@@ -1080,6 +1082,8 @@ func withRecovery(next http.Handler) http.Handler {
 
 func withRequestLogging(next http.Handler, mode string, logBodies bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captureBodies := logBodies && !strings.HasPrefix(r.URL.Path, "/api/auth/account-deletion") &&
+			!strings.HasPrefix(r.URL.Path, "/api/account-deletion-requests")
 		r = withSentryRequestCaptureState(r)
 		start := time.Now()
 
@@ -1089,7 +1093,7 @@ func withRequestLogging(next http.Handler, mode string, logBodies bool) http.Han
 			request:        r,
 		}
 		var requestBody loggedBody
-		if logBodies {
+		if captureBodies {
 			if r.Body != nil {
 				r.Body = &loggingRequestBody{ReadCloser: r.Body, body: &requestBody}
 			}
@@ -1103,7 +1107,7 @@ func withRequestLogging(next http.Handler, mode string, logBodies bool) http.Han
 			return
 		}
 		requestBodyText, responseBodyText := "[body omitted for privacy]", "[body omitted for privacy]"
-		if logBodies {
+		if captureBodies {
 			requestBodyText = requestBody.String()
 			responseBodyText = lw.body.String()
 		}
@@ -3347,7 +3351,7 @@ func listAlbumsHandler(store *trackStore, auth *authManager) http.HandlerFunc {
 			return
 		}
 		filter.IncludeEmpty = false
-		filter.ViewerUserID = optionalUserIDFromRequest(r, auth)
+		filter.ViewerUserID = optionalUserIDFromRequest(r, auth, store)
 		if auth != nil {
 			userID := filter.ViewerUserID
 			if userID > 0 {
@@ -3417,7 +3421,7 @@ func getAlbumByIDHandler(store *trackStore, authManagers ...*authManager) http.H
 			http.Error(w, "invalid album id", http.StatusBadRequest)
 			return
 		}
-		a, ok, err := store.getVisibleAlbum(id, optionalUserIDFromRequest(r, auth))
+		a, ok, err := store.getVisibleAlbum(id, optionalUserIDFromRequest(r, auth, store))
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to get album", "database", "albums.get")
 			return
@@ -3437,7 +3441,7 @@ func getAlbumTracksHandler(store *trackStore, auth *authManager) http.HandlerFun
 			http.Error(w, "invalid album id", http.StatusBadRequest)
 			return
 		}
-		tracks, ok, err := store.getAlbumTracks(id, optionalUserIDFromRequest(r, auth))
+		tracks, ok, err := store.getAlbumTracks(id, optionalUserIDFromRequest(r, auth, store))
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to get album tracks", "database", "albums.get_tracks")
 			return
@@ -3665,7 +3669,7 @@ func getPublicPlaylistTracksHandler(store *trackStore, auth *authManager) http.H
 		}
 		page := int64(parseIntWithDefault(r.URL.Query().Get("page"), 1))
 		pageSize := int64(parseIntWithDefault(r.URL.Query().Get("pageSize"), 20))
-		items, exists, err := store.getPublicPlaylistTracks(id, optionalUserIDFromRequest(r, auth), page, pageSize)
+		items, exists, err := store.getPublicPlaylistTracks(id, optionalUserIDFromRequest(r, auth, store), page, pageSize)
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to get public playlist tracks", "database", "playlists.get_public_tracks")
 			return
@@ -3717,7 +3721,7 @@ func getSharedPlaylistTracksHandler(store *trackStore, auth *authManager) http.H
 		}
 		page := int64(parseIntWithDefault(r.URL.Query().Get("page"), 1))
 		pageSize := int64(parseIntWithDefault(r.URL.Query().Get("pageSize"), 20))
-		items, exists, err := store.getSharedPlaylistTracks(shareToken, optionalUserIDFromRequest(r, auth), page, pageSize)
+		items, exists, err := store.getSharedPlaylistTracks(shareToken, optionalUserIDFromRequest(r, auth, store), page, pageSize)
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to get shared playlist tracks", "database", "playlists.get_shared_tracks")
 			return
@@ -3899,7 +3903,7 @@ func listTracksHandler(store *trackStore, auth *authManager) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		items, err := store.listTrackResponses(optionalUserIDFromRequest(r, auth), filter)
+		items, err := store.listTrackResponses(optionalUserIDFromRequest(r, auth, store), filter)
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to list tracks", "database", "tracks.list")
 			return
@@ -3955,7 +3959,7 @@ func getTrackByIDHandler(store *trackStore, auth *authManager) http.HandlerFunc 
 			http.Error(w, "invalid track id", http.StatusBadRequest)
 			return
 		}
-		t, ok, err := store.getTrackResponse(id, optionalUserIDFromRequest(r, auth))
+		t, ok, err := store.getTrackResponse(id, optionalUserIDFromRequest(r, auth, store))
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to get track", "database", "tracks.get")
 			return
@@ -4285,7 +4289,7 @@ func listAuthorsHandler(store *trackStore, authManagers ...*authManager) http.Ha
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		filter.ViewerUserID = optionalUserIDFromRequest(r, auth)
+		filter.ViewerUserID = optionalUserIDFromRequest(r, auth, store)
 		items, err := store.listAuthors(filter)
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to list authors", "database", "authors.list")
@@ -4316,7 +4320,7 @@ func searchHandler(store *trackStore, auth *authManager) http.HandlerFunc {
 				}
 			}
 		}
-		results, err := store.search(optionalUserIDFromRequest(r, auth), filter)
+		results, err := store.search(optionalUserIDFromRequest(r, auth, store), filter)
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to search", "database", "search.list")
 			return
@@ -4356,7 +4360,7 @@ func getAuthorByIDHandler(store *trackStore, authManagers ...*authManager) http.
 			http.Error(w, "invalid author id", http.StatusBadRequest)
 			return
 		}
-		a, ok, err := store.getVisibleAuthor(id, optionalUserIDFromRequest(r, auth))
+		a, ok, err := store.getVisibleAuthor(id, optionalUserIDFromRequest(r, auth, store))
 		if err != nil {
 			writeSentryInternalError(w, r, err, "failed to get author", "database", "authors.get")
 			return
@@ -5227,12 +5231,15 @@ func analyticsUserIDFromRequest(r *http.Request, auth *authManager, store *track
 	return &userID, nil
 }
 
-func optionalUserIDFromRequest(r *http.Request, auth *authManager) int64 {
+func optionalUserIDFromRequest(r *http.Request, auth *authManager, store *trackStore) int64 {
 	if auth == nil {
 		return 0
 	}
 	userID, err := auth.authenticateRequest(r)
 	if err != nil {
+		return 0
+	}
+	if _, active, err := store.userRepository.FindByID(r.Context(), userID); err != nil || !active {
 		return 0
 	}
 	setSentryUser(r.Context(), userID)

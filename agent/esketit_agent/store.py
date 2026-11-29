@@ -5,7 +5,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
-from sqlalchemy import JSON, Integer, String, Text, create_engine, select, update
+from sqlalchemy import JSON, Integer, String, Text, create_engine, delete, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -101,6 +101,19 @@ class Store:
         if owner is not None:
             query = query.where(Chat.owner == owner)
         return list(session.scalars(query))
+
+    def erase_account(self, owner, delete_checkpoint):
+        with self.transaction() as session:
+            chats = self.rows(session, owner)
+            now = time.time()
+            if any(row.data.get("lease") and row.data["leaseUntil"] > now for row in chats):
+                raise ValueError("An account conversation is still settling")
+            for row in chats:
+                delete_checkpoint(row.id)
+                session.execute(delete(Receipt).where(Receipt.chat_id == row.id))
+                session.delete(row)
+            session.execute(delete(Device).where(Device.owner == owner))
+            session.execute(delete(Notice).where(Notice.owner == owner))
 
     def find(self, session, identifier, owner=None):
         query = select(Chat).where(Chat.id == identifier)

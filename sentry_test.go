@@ -405,7 +405,16 @@ func TestSentryUserDoesNotLeakBetweenRequests(t *testing.T) {
 func TestOptionalAuthenticationAddsSentryUser(t *testing.T) {
 	hub, transport := newSentryTestHub(t)
 	auth := newAuthManager([]byte(strings.Repeat("a", 32)), time.Minute, time.Hour)
-	token, _, err := auth.createAccessToken(42)
+	store, err := newTrackStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.db.Close() })
+	account, err := store.createUser("listener@example.com", "test-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := auth.createAccessToken(account.ID)
 	if err != nil {
 		t.Fatalf("createAccessToken() error = %v", err)
 	}
@@ -413,8 +422,8 @@ func TestOptionalAuthenticationAddsSentryUser(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req = req.WithContext(sentry.SetHubOnContext(req.Context(), hub))
 
-	if got := optionalUserIDFromRequest(req, auth); got != 42 {
-		t.Fatalf("optionalUserIDFromRequest() = %d, want 42", got)
+	if got := optionalUserIDFromRequest(req, auth, store); got != account.ID {
+		t.Fatalf("optionalUserIDFromRequest() = %d, want %d", got, account.ID)
 	}
 	captureSentryError(req.Context(), errors.New("test failure"), "test", "optional_auth")
 
@@ -422,7 +431,7 @@ func TestOptionalAuthenticationAddsSentryUser(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("captured events = %d, want 1", len(events))
 	}
-	if got := events[0].User.ID; got != "42" {
+	if got := events[0].User.ID; got != "1" {
 		t.Fatalf("event user ID = %q, want 42", got)
 	}
 }

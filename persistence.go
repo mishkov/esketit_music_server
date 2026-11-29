@@ -152,6 +152,7 @@ type domainRepositories struct {
 	access      AccessControlRepository
 	submissions CatalogSubmissionRepository
 	mcp         MCPRepository
+	deletions   *sqliteRepositories
 }
 
 // unitOfWork keeps *sql.Tx inside the SQLite adapter. Callers receive only
@@ -264,7 +265,7 @@ func (r *sqliteRepositories) AllocateID(ctx context.Context, key string) (int64,
 }
 
 func (r *sqliteRepositories) List(ctx context.Context) (items []user, returnErr error) {
-	rows, err := r.q.QueryContext(ctx, `SELECT id, email, password_hash, created_at FROM users ORDER BY id`)
+	rows, err := r.q.QueryContext(ctx, `SELECT id, email, password_hash, created_at FROM users WHERE deletion_pending = 0 ORDER BY id`)
 	if err != nil {
 		return nil, translateSQLiteError(err)
 	}
@@ -298,7 +299,7 @@ func scanUser(row rowScanner) (user, error) {
 }
 
 func (r *sqliteRepositories) FindByID(ctx context.Context, id int64) (user, bool, error) {
-	item, err := scanUser(r.q.QueryRowContext(ctx, `SELECT id, email, password_hash, created_at FROM users WHERE id = ?`, id))
+	item, err := scanUser(r.q.QueryRowContext(ctx, `SELECT id, email, password_hash, created_at FROM users WHERE id = ? AND deletion_pending = 0`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return user{}, false, nil
 	}
@@ -306,7 +307,7 @@ func (r *sqliteRepositories) FindByID(ctx context.Context, id int64) (user, bool
 }
 
 func (r *sqliteRepositories) FindByEmail(ctx context.Context, email string) (user, bool, error) {
-	item, err := scanUser(r.q.QueryRowContext(ctx, `SELECT id, email, password_hash, created_at FROM users WHERE email = ?`, normalizeEmail(email)))
+	item, err := scanUser(r.q.QueryRowContext(ctx, `SELECT id, email, password_hash, created_at FROM users WHERE email = ? AND deletion_pending = 0`, normalizeEmail(email)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return user{}, false, nil
 	}
@@ -947,5 +948,6 @@ func newDomainRepositories(q sqlExecutor) domainRepositories {
 		access:      base,
 		submissions: base,
 		mcp:         base,
+		deletions:   base,
 	}
 }

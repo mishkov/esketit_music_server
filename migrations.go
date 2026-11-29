@@ -33,6 +33,7 @@ func defaultSchemaMigrations() []schemaMigration {
 		{version: 13, name: "reviewed track lyrics proposals", apply: migrateTrackLyricsSubmissions},
 		{version: 14, name: "reviewed published track updates", apply: migrateTrackUpdateSubmissions},
 		{version: 15, name: "agent conversation access", apply: migrateAgentPermission},
+		{version: 16, name: "account deletion requests", apply: migrateAccountDeletion},
 	}
 }
 
@@ -613,7 +614,7 @@ func runSQLiteStartupRepairs(ctx context.Context, db *sql.DB) (returnErr error) 
 	repositories := newDomainRepositories(tx)
 	rows, err := tx.QueryContext(ctx, `SELECT users.id, kinds.kind
 		FROM users CROSS JOIN (SELECT 'favorites' AS kind UNION ALL SELECT 'dislikes') AS kinds
-		WHERE NOT EXISTS (
+		WHERE users.deletion_pending = 0 AND NOT EXISTS (
 			SELECT 1 FROM playlists
 			WHERE playlists.user_id = users.id AND playlists.kind = kinds.kind
 		)
@@ -683,7 +684,9 @@ func validateSQLiteRelationships(ctx context.Context, tx *sql.Tx) error {
 		{"authors", `SELECT id FROM authors WHERE id <= 0 OR TRIM(current_name) = '' OR json_valid(photos_json) = 0 OR (publication_status = 'published') != (requested_by_user_id IS NULL) ORDER BY id LIMIT 1`},
 		{"albums", `SELECT id FROM albums WHERE id <= 0 OR TRIM(title) = '' OR TRIM(release_date) = '' OR json_valid(author_ids_json) = 0 OR json_valid(additional_info_json) = 0 OR (publication_status = 'published') != (requested_by_user_id IS NULL) ORDER BY id LIMIT 1`},
 		{"tracks", `SELECT id FROM tracks WHERE id <= 0 OR TRIM(name) = '' OR TRIM(audio_file_path) = '' OR TRIM(created_at) = '' OR json_valid(author_ids_json) = 0 OR json_valid(additional_info_json) = 0 OR json_valid(source_metadata_json) = 0 OR track_number <= 0 OR (publication_status = 'published') != (requested_by_user_id IS NULL) ORDER BY id LIMIT 1`},
-		{"users", `SELECT id FROM users WHERE id <= 0 OR TRIM(email) = '' OR TRIM(password_hash) = '' OR TRIM(created_at) = '' ORDER BY id LIMIT 1`},
+		{"users", `SELECT id FROM users WHERE id <= 0 OR TRIM(created_at) = '' OR
+			(deletion_pending = 0 AND (TRIM(email) = '' OR TRIM(password_hash) = '')) OR
+			(deletion_pending = 1 AND (email != 'deleted-account:' || id OR password_hash != '')) ORDER BY id LIMIT 1`},
 		{"roles", `SELECT id FROM roles WHERE id <= 0 OR TRIM(name) = '' OR system NOT IN (0, 1) OR TRIM(created_at) = '' ORDER BY id LIMIT 1`},
 		{"permissions", `SELECT id FROM permissions WHERE id <= 0 OR TRIM(code) = '' OR TRIM(created_at) = '' ORDER BY id LIMIT 1`},
 		{"roles", `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM roles WHERE name = 'admin' AND system = 1) OR NOT EXISTS (SELECT 1 FROM roles WHERE name = 'listener' AND system = 1)`},

@@ -91,6 +91,7 @@ def create_app(settings, store=None, runtime=None, start_worker=True):
             yield
             return
         with persistent_graph(settings) as saver:
+            app.state.checkpointer = saver
             active = runtime or Runtime(store, Connections(settings), settings, saver)
             thread = threading.Thread(target=worker, args=(active,), daemon=True)
             thread.start()
@@ -122,6 +123,14 @@ def create_app(settings, store=None, runtime=None, start_worker=True):
     @app.get("/internal/chats")
     def chats(user: int = Depends(owner)):
         return [public_chat(item) for item in store.list(user)]
+
+    @app.delete("/internal/account-data")
+    def erase_account_data(user: int = Depends(owner)):
+        checkpointer = getattr(app.state, "checkpointer", None)
+        if checkpointer is None:
+            raise HTTPException(503)
+        store.erase_account(user, checkpointer.delete_thread)
+        return Response(status_code=204)
 
     @app.post("/internal/chats")
     def create(body: CreateChat, user: int = Depends(owner)):

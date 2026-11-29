@@ -195,7 +195,7 @@ func (r *sqliteRepositories) ListReviewRequesters(ctx context.Context, now time.
 	FROM catalog_submissions
 	JOIN users ON users.id = catalog_submissions.requester_user_id
 	LEFT JOIN catalog_review_leases ON catalog_review_leases.requester_user_id = users.id AND catalog_review_leases.expires_at > ?
-	WHERE catalog_submissions.status = ?
+	WHERE catalog_submissions.status = ? AND users.deletion_pending = 0
 	GROUP BY users.id, users.email, catalog_review_leases.reviewer_user_id, catalog_review_leases.lease_token,
 		catalog_review_leases.acquired_at, catalog_review_leases.heartbeat_at, catalog_review_leases.expires_at
 	ORDER BY MIN(catalog_submissions.submitted_at), users.id`, formatSQLiteTime(now), catalogSubmissionStatusPendingReview)

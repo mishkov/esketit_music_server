@@ -173,6 +173,123 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/auth/account-deletion:
+    post:
+      tags: [Auth]
+      summary: Permanently erase the signed-in account
+      description: |
+        Verify the current password, revoke all sessions, and erase the account profile
+        and library. Submitted catalog contributions are reviewed separately. Generate
+        and save the receipt before calling this endpoint, then use it to recover the
+        outcome if the response is lost.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AccountDeletionReceipt'
+                - type: object
+                  required: [password]
+                  properties:
+                    password:
+                      type: string
+                      format: password
+                      writeOnly: true
+      responses:
+        '200':
+          $ref: '#/components/responses/AccountDeletionComplete'
+        '202':
+          $ref: '#/components/responses/AccountDeletionPending'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Password verification failed
+        '409':
+          description: Deletion would leave the server without an access manager
+
+  /api/auth/account-deletion/status:
+    post:
+      tags: [Auth]
+      summary: Check the status of a private deletion receipt
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountDeletionReceipt'
+      responses:
+        '200':
+          $ref: '#/components/responses/AccountDeletionComplete'
+        '202':
+          $ref: '#/components/responses/AccountDeletionPending'
+        '404':
+          description: Receipt is unknown or expired
+
+  /api/account-deletion-requests:
+    get:
+      tags: [Access Control]
+      summary: List pending account deletion requests
+      description: Requires account_deletion.manage.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Pending requests with contribution snapshots
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PendingAccountDeletion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/account-deletion-requests/{id}/complete:
+    post:
+      tags: [Access Control]
+      summary: Complete an account deletion request
+      description: |
+        Requires account_deletion.manage. Remove or replace the user’s published
+        contributions before confirming. The server removes private submissions
+        and remaining account data. Retry on a transient cleanup failure.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                publishedContributionsResolved:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/AccountDeletionComplete'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Request is unknown
+        '409':
+          description: Published contributions or dependent catalog entries still need review
+
   /api/songs:
     get:
       tags: [Songs]
@@ -3645,6 +3762,18 @@ components:
         type: string
 
   responses:
+    AccountDeletionComplete:
+      description: Account deletion is complete
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AccountDeletionStatus'
+    AccountDeletionPending:
+      description: The request was accepted and cleanup is pending
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AccountDeletionStatus'
     BadRequest:
       description: Invalid request
       content:
@@ -3713,6 +3842,57 @@ components:
             $ref: '#/components/schemas/PlainError'
 
   schemas:
+    AccountDeletionReceipt:
+      type: object
+      required: [receipt]
+      properties:
+        receipt:
+          type: string
+          description: 32 cryptographically random bytes encoded as unpadded base64url
+          minLength: 43
+          maxLength: 43
+          writeOnly: true
+    AccountDeletionStatus:
+      type: object
+      required: [requestedAt, dueAt]
+      properties:
+        requestedAt:
+          type: string
+          format: date-time
+        dueAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+    PendingAccountDeletion:
+      allOf:
+        - $ref: '#/components/schemas/AccountDeletionStatus'
+        - type: object
+          required: [id, submissions]
+          properties:
+            id:
+              type: integer
+              format: int64
+            submissions:
+              type: array
+              items:
+                type: object
+                required: [id, entityType, entityId, status, snapshot]
+                properties:
+                  id:
+                    type: integer
+                    format: int64
+                  entityType:
+                    type: string
+                  entityId:
+                    type: integer
+                    format: int64
+                  status:
+                    type: string
+                  snapshot:
+                    type: object
+                    additionalProperties: true
     MCPSettings:
       type: object
       properties:
