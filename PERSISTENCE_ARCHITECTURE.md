@@ -92,6 +92,27 @@ rollback the public link is removed; after commit the staged link is removed.
 Startup deletes unreferenced staging files and any public hard link still tied
 to an active staged upload after a crash between those steps.
 
+## Account deletion
+
+The Flutter app starts deletion from Settings and keeps a private receipt so
+the user can check status while signed out. The server stores a hash of the
+receipt and accepts it for 30 days after completion. The app shows a seven-day
+target for cleanup. The account loses access and its credentials, sessions,
+playlists, and account-linked analytics are erased in the first transaction.
+The same transaction rejects deletion of the last access manager.
+
+The built-in admin role receives `account_deletion.manage`. Grant it through
+Access Control to any other operators responsible for the queue. Open
+**Account deletions** in the console to review submitted entities and edits.
+Use the existing catalog tools to remove or replace published contributions
+before completing the request. Completion removes private submissions and
+retries filesystem and agent cleanup if an earlier attempt was interrupted.
+Operators should review the queue often enough to meet the displayed target.
+
+Roll out the agent service endpoint together with the server where agent chat
+is configured. When restoring an older backup, reconcile deletions accepted
+after the backup before returning the restored database to service.
+
 ## Transaction boundaries
 
 - User creation advances the user and playlist counters, inserts the user, and

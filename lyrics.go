@@ -75,7 +75,7 @@ func getVisibleTrackLyricsHandler(store *trackStore, auth *authManager) http.Han
 			http.Error(w, "invalid track id", http.StatusBadRequest)
 			return
 		}
-		if _, visible, err := store.getTrackResponse(trackID, optionalUserIDFromRequest(r, auth)); err != nil {
+		if _, visible, err := store.getTrackResponse(trackID, optionalUserIDFromRequest(r, auth, store)); err != nil {
 			writeSentryHTTPError(w, r, err, "failed to authorize lyrics", http.StatusInternalServerError, "lyrics", "visibility")
 			return
 		} else if !visible {

@@ -77,8 +77,8 @@ func TestNewUsersReceiveDefaultDatabaseRoles(t *testing.T) {
 	if !profileHasRole(adminProfile, roleAdmin) || !profileHasPermission(adminProfile, permissionAccessControlManage) {
 		t.Fatalf("admin profile = %#v", adminProfile)
 	}
-	if len(adminProfile.Permissions) != len(definedPermissions()) {
-		t.Fatalf("admin permissions = %d, want all %d defined permissions", len(adminProfile.Permissions), len(definedPermissions()))
+	if len(adminProfile.Permissions) != len(definedPermissions())+1 || !profileHasPermission(adminProfile, permissionAccountDeletionManage) {
+		t.Fatalf("admin permissions = %#v, want default permissions and account deletion management", adminProfile.Permissions)
 	}
 	listenerProfile, err := store.getUserAccessProfile(listener.ID)
 	if err != nil {

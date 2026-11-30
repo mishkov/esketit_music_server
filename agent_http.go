@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,9 +24,11 @@ func migrateAgentPermission(ctx context.Context, transaction *sql.Tx) error {
 }
 
 type agentGateway struct {
-	store *trackStore
-	proxy http.Handler
-	token string
+	store    *trackStore
+	proxy    http.Handler
+	token    string
+	target   *url.URL
+	requests sync.RWMutex
 }
 
 func newAgentGateway(store *trackStore, serviceURL, token string) (*agentGateway, error) {
@@ -57,6 +60,7 @@ func newAgentGateway(store *trackStore, serviceURL, token string) (*agentGateway
 		},
 	}
 	gateway.proxy = proxy
+	gateway.target = target
 	return gateway, nil
 }
 
@@ -85,6 +89,12 @@ func (gateway *agentGateway) capabilities(writer http.ResponseWriter, request *h
 }
 
 func (gateway *agentGateway) serve(writer http.ResponseWriter, request *http.Request) {
+	if strings.TrimRight(request.URL.Path, "/") == "/api/agent/account-data" {
+		http.NotFound(writer, request)
+		return
+	}
+	gateway.requests.RLock()
+	defer gateway.requests.RUnlock()
 	userID, _ := userIDFromContext(request.Context())
 	allowed, err := gateway.allowed(userID)
 	if err != nil || !allowed {
@@ -97,6 +107,32 @@ func (gateway *agentGateway) serve(writer http.ResponseWriter, request *http.Req
 	}
 	request.Body = http.MaxBytesReader(writer, request.Body, 1<<20)
 	gateway.proxy.ServeHTTP(writer, request)
+}
+
+func (gateway *agentGateway) deleteAccountData(ctx context.Context, userID int64) error {
+	if gateway.target == nil {
+		return nil
+	}
+	gateway.requests.Lock()
+	defer gateway.requests.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	target := gateway.target.ResolveReference(&url.URL{Path: "/internal/account-data"})
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, target.String(), nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+gateway.token)
+	request.Header.Set("X-Esketit-User-Id", strconv.FormatInt(userID, 10))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return errors.New("agent account cleanup has not completed")
+	}
+	return nil
 }
 
 func (gateway *agentGateway) internalAccess(writer http.ResponseWriter, request *http.Request) {

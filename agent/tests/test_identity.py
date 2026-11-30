@@ -177,3 +177,31 @@ def test_mcp_actor_cannot_read_or_control_the_chat_owners_conversation(tmp_path)
     )
     headers["X-Esketit-User-Id"] = "1"
     assert client.get("/internal/chats/" + chat["id"], headers=headers).status_code == 200
+
+
+def test_account_data_removal_is_private_owner_scoped_and_repeatable(tmp_path):
+    store, settings, _ = prepare(tmp_path)
+    removed = create(store, owner=1)
+    kept = create(store, owner=2)
+    with store.transaction() as session:
+        session.add(Device(token="device-one", owner=1))
+        session.add(Device(token="device-two", owner=2))
+        session.add(Notice(id="notice-one", owner=1, chat_id=removed["id"], kind="question"))
+    app = create_app(settings, store=store, start_worker=False)
+    checkpoints = []
+    app.state.checkpointer = SimpleNamespace(delete_thread=checkpoints.append)
+    headers = {
+        "Authorization": "Bearer " + settings.service_token,
+        "X-Esketit-User-Id": "1",
+    }
+    with TestClient(app) as client:
+        assert client.delete("/internal/account-data").status_code == 401
+        assert client.delete("/internal/account-data", headers=headers).status_code == 204
+        assert client.delete("/internal/account-data", headers=headers).status_code == 204
+    assert checkpoints == [removed["id"]]
+    assert store.list(1) == []
+    assert store.get(kept["id"], 2)["id"] == kept["id"]
+    with store.transaction() as session:
+        assert session.get(Device, "device-one") is None
+        assert session.get(Device, "device-two") is not None
+        assert session.get(Notice, "notice-one") is None
