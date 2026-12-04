@@ -14,11 +14,17 @@ import (
 const catalogSubmissionEntityTrackLyrics = "track_lyrics"
 
 func isCatalogProposal(kind string) bool {
-	return kind == catalogSubmissionEntityAlbumTrackOrder || kind == catalogSubmissionEntityTrackLyrics || kind == catalogSubmissionEntityTrackUpdate
+	switch kind {
+	case catalogSubmissionEntityAlbumTrackOrder, catalogSubmissionEntityTrackLyrics, catalogSubmissionEntityTrackUpdate,
+		catalogSubmissionEntityAuthorUpdate, catalogSubmissionEntityAlbumUpdate:
+		return true
+	default:
+		return false
+	}
 }
 
 func migrateTrackLyricsSubmissions(ctx context.Context, tx *sql.Tx) error {
-	return rebuildProposalSubmissions(ctx, tx, true)
+	return rebuildProposalSubmissions(ctx, tx, catalogSubmissionEntityTrackLyrics)
 }
 
 type createTrackLyricsSubmissionRequest struct {

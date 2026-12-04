@@ -3982,7 +3982,7 @@ components:
 
     CatalogSubmissionEntityType:
       type: string
-      enum: [author, album, track, album_track_order, track_lyrics, track_update]
+      enum: [author, album, track, album_track_order, track_lyrics, track_update, author_update, album_update]
 
     CreateAlbumTrackOrderSubmissionRequest:
       type: object
@@ -4191,6 +4191,9 @@ components:
             For track_update, returns trackId, before, after, changedFields, reason, current,
             targetAvailable, isOutdated, and before/after artist names and album titles.
             Before and after contain every editable track field and lyrics.
+            For author_update and album_update, returns entityId, before, after, changedFields,
+            optional reason, current, targetAvailable, and isOutdated. Before and after contain
+            editable metadata. The published entity stays live while the proposal awaits review.
             For track_lyrics, returns trackId, name, audioFilePath, proposed lyrics,
             baseLyrics, targetAvailable, and isOutdated. Proposal lyrics use the
             UpsertTrackLyricsRequest format. entityId is the published track ID.
