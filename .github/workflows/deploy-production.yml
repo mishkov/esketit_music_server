@@ -1,4 +1,4 @@
-name: Deploy production backend
+name: Deploy production backend and agent
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: esketit-music-production
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy:
@@ -49,7 +49,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
 
-      - name: Test and package release
+      - name: Test and package backend
         id: package
         run: |
           set -euo pipefail
@@ -70,6 +70,25 @@ jobs:
           fi
 
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: agent/pyproject.toml
+
+      - name: Test and package agent
+        working-directory: agent
+        run: |
+          set -euo pipefail
+
+          python -m pip install '.[test]'
+          python -m pytest
+
+          git -C .. archive --format=tar.gz \
+            --output="$RUNNER_TEMP/agent-$GITHUB_SHA.tar.gz" \
+            "$GITHUB_SHA" agent/pyproject.toml agent/esketit_agent
 
       - name: Configure SSH
         env:
@@ -122,7 +141,7 @@ jobs:
           } > "$ssh_dir/config"
           chmod 0600 "$ssh_dir/config"
 
-      - name: Upload release
+      - name: Upload backend and agent releases
         env:
           ARCHIVE: ${{ steps.package.outputs.archive }}
         run: |
@@ -133,39 +152,63 @@ jobs:
             "$ARCHIVE" \
             esketit-production:/var/tmp/esketit_music_server/incoming/release.tar.gz.uploading
 
-      - name: Deploy release
+          scp \
+            -F "$RUNNER_TEMP/esketit-ssh/config" \
+            "$RUNNER_TEMP/agent-$GITHUB_SHA.tar.gz" \
+            "esketit-production:/var/tmp/esketit_music_server/incoming/agent-$GITHUB_SHA.tar.gz"
+
+      - name: Stage agent release on the VPS
+        run: |
+          ssh -F "$RUNNER_TEMP/esketit-ssh/config" esketit-production \
+            bash -s -- prepare "$GITHUB_SHA" < deploy/deploy-agent.sh
+
+      - name: Deploy backend release
         run: |
           set -euo pipefail
 
           ssh \
             -F "$RUNNER_TEMP/esketit-ssh/config" \
-            esketit-production \
-            'set -eu
-             upload=/var/tmp/esketit_music_server/incoming/release.tar.gz.uploading
-             archive=/var/tmp/esketit_music_server/incoming/release.tar.gz
-             test -s "$upload"
-             chmod 0600 "$upload"
-             mv -- "$upload" "$archive"
-             sudo -n /usr/local/sbin/esketit-deploy "$archive"'
+            esketit-production bash -s -- "$GITHUB_SHA" <<'REMOTE'
+          set -euo pipefail
 
-      - name: Verify deployed revision
+          upload=/var/tmp/esketit_music_server/incoming/release.tar.gz.uploading
+          archive=/var/tmp/esketit_music_server/incoming/release.tar.gz
+          if [[ "$(cat /opt/esketit_music_server/current/REVISION)" == "$1" ]] &&
+            [[ "$(curl -fsS --max-time 2 http://127.0.0.1:8080/healthz)" == '{"status":"ok"}' ]]; then
+            rm -f -- "$upload"
+            echo "Backend revision $1 is already healthy"
+          else
+            test -s "$upload"
+            chmod 0600 "$upload"
+            mv -- "$upload" "$archive"
+            sudo -n /usr/local/sbin/esketit-deploy "$archive"
+          fi
+          REMOTE
+
+      - name: Activate agent release
+        run: |
+          ssh -F "$RUNNER_TEMP/esketit-ssh/config" esketit-production \
+            bash -s -- activate "$GITHUB_SHA" < deploy/deploy-agent.sh
+
+      - name: Verify deployed revisions
         run: |
           set -euo pipefail
 
-          deployed_revision="$(
+          deployed_revisions="$(
             ssh \
               -F "$RUNNER_TEMP/esketit-ssh/config" \
               esketit-production \
-              'cat /opt/esketit_music_server/current/REVISION'
+              'cat /opt/esketit_music_server/current/REVISION /opt/esketit-agent/current/REVISION'
           )"
 
-          if [[ "$deployed_revision" != "$GITHUB_SHA" ]]; then
-            echo "Expected deployed revision $GITHUB_SHA, got $deployed_revision" >&2
+          expected_revisions="$(printf '%s\n%s\n' "$GITHUB_SHA" "$GITHUB_SHA")"
+          if [[ "$deployed_revisions" != "$expected_revisions" ]]; then
+            printf 'Expected backend and agent revision %s. Found:\n%s\n' "$GITHUB_SHA" "$deployed_revisions" >&2
             exit 1
           fi
 
           {
             echo '### Production deployment succeeded'
             echo
-            echo "Deployed revision: \`$deployed_revision\`"
+            echo "Backend and agent revision: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
