@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/url"
 	"strings"
+	"time"
 )
 
 var (
@@ -157,17 +158,17 @@ func mcpPermission(name string) string {
 	switch name {
 	case "get_context":
 		return ""
-	case "submit_author":
+	case "submit_author", "submit_author_update":
 		return permissionAuthorsSubmit
 	case "submit_album_track_order":
 		return permissionAlbumsSubmitTrackOrder
-	case "submit_album":
+	case "submit_album", "submit_album_update":
 		return permissionAlbumsSubmit
 	case "reorder_album_tracks":
 		return permissionAlbumsReorderTracks
 	case "submit_track", "submit_track_lyrics", "submit_track_update":
 		return permissionTracksSubmit
-	case "update_track_update_submission", "update_author_submission", "update_album_submission", "update_track_submission", "update_album_track_order_submission", "update_track_lyrics_submission", "resubmit_submission":
+	case "update_track_update_submission", "update_author_update_submission", "update_album_update_submission", "update_author_submission", "update_album_submission", "update_track_submission", "update_album_track_order_submission", "update_track_lyrics_submission", "resubmit_submission":
 		return permissionCatalogSubmissionsUpdate
 	case "cancel_submission":
 		return permissionCatalogSubmissionsCancel
@@ -205,6 +206,13 @@ func argID(args map[string]json.RawMessage, key string) int64 {
 func (s *mcpService) call(ctx context.Context, name string, raw json.RawMessage, write bool) (any, error) {
 	var result any
 	var cleanup []string
+	var movedFrom, movedTo string
+	if write && name == "submit_track_update" {
+		// Track approval can publish staged audio. Match the reviewer path's
+		// lock order and keep the lock through transaction and file cleanup.
+		songsMutationMu.Lock()
+		defer songsMutationMu.Unlock()
+	}
 	operation := func(repos domainRepositories) error {
 		_, userID, err := mcpIdentity(ctx, repos, mcpPermission(name))
 		if err != nil {
@@ -260,9 +268,26 @@ func (s *mcpService) call(ctx context.Context, name string, raw json.RawMessage,
 		} else {
 			var response catalogSubmissionResponse
 			response, err = s.mutate(ctx, repos, &joined, userID, name, args)
-			if err == nil {
-				result, err = s.submission(ctx, repos, userID, response.ID)
+			if err != nil {
+				return err
 			}
+			switch name {
+			case "submit_author_update", "submit_album_update", "submit_track_update":
+				allowed, err := repos.access.UserHasPermission(ctx, userID, permissionCatalogAutoApprove)
+				if err != nil {
+					return err
+				}
+				if allowed {
+					response.Entity, movedFrom, movedTo, err = joined.applyPublishedCatalogUpdate(ctx, repos, response.catalogSubmission)
+					if err != nil {
+						return err
+					}
+					if err := markCatalogSubmissionApproved(ctx, repos, &response.catalogSubmission, response.Entity, nil, time.Now().UTC()); err != nil {
+						return err
+					}
+				}
+			}
+			result, err = s.submission(ctx, repos, userID, response.ID)
 		}
 		if err != nil {
 			return err
@@ -286,7 +311,7 @@ func (s *mcpService) call(ctx context.Context, name string, raw json.RawMessage,
 			}
 		}
 	}
-	return result, err
+	return result, finishSubmissionAudioPublication(err, movedFrom, movedTo)
 }
 
 func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID int64, name string, args map[string]json.RawMessage) (any, error) {
@@ -306,7 +331,7 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		}
 		return map[string]any{"actingUserId": userID, "permissions": codes, "configurationVersion": settings.Version, "workflowGuidance": settings.WorkflowGuidance, "uploadGuidance": settings.UploadGuidance,
 			"uploads": map[string]any{"endpoint": s.publicBaseURL + "/api/mcp/uploads", "method": "POST", "authentication": "Authorization: Bearer <MCP credential>; reuse your configured MCP connection credential", "contentType": "multipart/form-data", "fileField": "file", "kindField": "kind", "idempotencyHeader": "Idempotency-Key", "kinds": []string{"audio", "author_photo", "album_cover"}, "maxAudioBytes": maxSongUploadSize, "maxImageBytes": maxSubmissionImageSize, "maxImageDimension": maxSubmissionImageDimension, "maxAuthorPhotos": maxSubmissionAuthorPhotos, "audioFormats": []string{"mp3"}, "imageFormats": []string{"jpeg", "png", "gif"}, "example": "curl --fail-with-body -H \"Authorization: Bearer $MCP_ACCESS_TOKEN\" -H \"Idempotency-Key: <stable-upload-request-id>\" -F kind=audio -F file=@./track.mp3 <server-base-url>/api/mcp/uploads"},
-			"rules":   []string{"Only owned submissions may be read or changed.", "Only changes_requested submissions can be edited or resubmitted.", "Use submissionId for workflow tools and entityId for authorIds/albumId.", "Authors and albums must be approved before track approval; correct dependency feedback before resubmitting tracks.", "Updates are patches: omitted fields are preserved. Use [] to clear photoUploadTokens/additionalInfo/sourceMetadata; use null to clear coverUploadToken. Required names and references cannot be cleared.", "Use the same requestId and exact payload after a timeout. Use a new requestId for changed work. Receipts persist without automatic expiry.", "expectedRevision must match current submission details. Refresh context at session start and after permission/configuration errors.", "reorder_album_tracks requires albums.reorder_tracks, publicationStatus published, complete visible membership, and the current orderRevision. It cannot repair pending albums.", "submit_album_track_order proposes a complete order for an approved album without changing it until review approval. Use albums.submit_track_order permission; direct reorder permission is not needed. Refresh stale proposals through changes_requested updates before resubmitting.", "submit_track accepts optional lyrics using the existing plain/synced format. submit_track_lyrics proposes lyrics for a published track; published lyrics change only after approval. Omitted lyrics are preserved on updates.", "submit_track_update proposes any editable published-track metadata, audio or lyrics change for human review. The published version stays live. Use update_track_update_submission after changes_requested; inspect before/after/current before refreshBaseline=true. Upload audio first; pass lyrics=null to remove lyrics.", "Review approval, rejection, and settings changes are not MCP tools."}}, nil
+			"rules":   []string{"Only owned submissions may be read or changed.", "Only changes_requested submissions can be edited or resubmitted.", "Use submissionId for workflow tools and entityId for authorIds/albumId.", "Authors and albums must be approved before track approval; correct dependency feedback before resubmitting tracks.", "Updates are patches: omitted fields are preserved. Use [] to clear photoUploadTokens/additionalInfo/sourceMetadata; use null to clear coverUploadToken. Required names and references cannot be cleared.", "Use the same requestId and exact payload after a timeout. Use a new requestId for changed work. Receipts persist without automatic expiry.", "expectedRevision must match current submission details. Refresh context at session start and after permission/configuration errors.", "reorder_album_tracks requires albums.reorder_tracks, publicationStatus published, complete visible membership, and the current orderRevision. It cannot repair pending albums.", "submit_album_track_order proposes a complete order for an approved album without changing it until review approval. Use albums.submit_track_order permission; direct reorder permission is not needed. Refresh stale proposals through changes_requested updates before resubmitting.", "submit_track accepts optional lyrics using the existing plain/synced format. submit_track_lyrics proposes lyrics for a published track; published lyrics change only after approval. Omitted lyrics are preserved on updates.", "Use submit_author_update, submit_album_update, and submit_track_update to edit approved entries. These tools apply valid updates immediately when the acting user has catalog_submissions.auto_approve; otherwise the current version stays live during review. Treat the returned status as authoritative.", "For changes_requested on an update proposal, use its matching update tool. Inspect before/after/current before refreshBaseline=true. Upload replacement files first; pass lyrics=null to remove track lyrics.", "Review approval, rejection, and settings changes are not MCP tools."}}, nil
 	case "get_submission":
 		return s.submission(ctx, repos, userID, argID(args, "submissionId"))
 	case "list_submissions":
@@ -548,7 +573,54 @@ func (s *mcpService) imageToken(ctx context.Context, repos domainRepositories, u
 	}
 	return v.MediaPath, nil
 }
+func (s *mcpService) resolveMCPImages(ctx context.Context, repos domainRepositories, userID int64, args map[string]json.RawMessage) ([]string, bool, error) {
+	tokens := []string{}
+	if raw, ok := args["photoUploadTokens"]; ok {
+		var list []string
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, false, mcpInvalid("photoUploadTokens", "must be an array")
+		}
+		paths := []string{}
+		for _, token := range list {
+			path, err := s.imageToken(ctx, repos, userID, token, "author_photo")
+			if err != nil {
+				return nil, false, err
+			}
+			paths = append(paths, path)
+			tokens = append(tokens, token)
+		}
+		args["photos"], _ = json.Marshal(paths)
+		delete(args, "photoUploadTokens")
+	}
+	clearCover := false
+	if raw, ok := args["coverUploadToken"]; ok {
+		var token string
+		if string(raw) == "null" {
+			clearCover = true
+			args["coverImagePath"] = json.RawMessage(`""`)
+		} else {
+			if err := json.Unmarshal(raw, &token); err != nil {
+				return nil, false, err
+			}
+			path, err := s.imageToken(ctx, repos, userID, token, "album_cover")
+			if err != nil {
+				return nil, false, err
+			}
+			args["coverImagePath"], _ = json.Marshal(path)
+			tokens = append(tokens, token)
+		}
+		delete(args, "coverUploadToken")
+	}
+	return tokens, clearCover, nil
+}
+
 func (s *mcpService) mutate(ctx context.Context, repos domainRepositories, store *trackStore, userID int64, name string, args map[string]json.RawMessage) (catalogSubmissionResponse, error) {
+	switch name {
+	case "submit_author_update", "update_author_update_submission":
+		return s.submitMCPMetadataUpdate(ctx, repos, userID, catalogSubmissionEntityAuthorUpdate, args, name == "update_author_update_submission")
+	case "submit_album_update", "update_album_update_submission":
+		return s.submitMCPMetadataUpdate(ctx, repos, userID, catalogSubmissionEntityAlbumUpdate, args, name == "update_album_update_submission")
+	}
 	if name == "submit_track_update" || name == "update_track_update_submission" {
 		fields := make(map[string]json.RawMessage)
 		for key, value := range args {
@@ -657,42 +729,9 @@ func (s *mcpService) mutate(ctx context.Context, repos domainRepositories, store
 			return catalogSubmissionResponse{}, mcpInvalid("submissionId", "submission type does not match the update tool")
 		}
 	}
-	tokens := []string{}
-	if raw, ok := argsCopy["photoUploadTokens"]; ok {
-		var list []string
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return catalogSubmissionResponse{}, mcpInvalid("photoUploadTokens", "must be an array")
-		}
-		paths := []string{}
-		for _, token := range list {
-			path, err := s.imageToken(ctx, repos, userID, token, "author_photo")
-			if err != nil {
-				return catalogSubmissionResponse{}, err
-			}
-			paths = append(paths, path)
-			tokens = append(tokens, token)
-		}
-		argsCopy["photos"], _ = json.Marshal(paths)
-		delete(argsCopy, "photoUploadTokens")
-	}
-	clearCover := false
-	if raw, ok := argsCopy["coverUploadToken"]; ok {
-		var token string
-		if string(raw) == "null" {
-			clearCover = true
-			argsCopy["coverImagePath"] = json.RawMessage(`""`)
-		} else {
-			if err := json.Unmarshal(raw, &token); err != nil {
-				return catalogSubmissionResponse{}, err
-			}
-			path, err := s.imageToken(ctx, repos, userID, token, "album_cover")
-			if err != nil {
-				return catalogSubmissionResponse{}, err
-			}
-			argsCopy["coverImagePath"], _ = json.Marshal(path)
-			tokens = append(tokens, token)
-		}
-		delete(argsCopy, "coverUploadToken")
+	tokens, clearCover, err := s.resolveMCPImages(ctx, repos, userID, argsCopy)
+	if err != nil {
+		return catalogSubmissionResponse{}, err
 	}
 	if raw, ok := argsCopy["audioUploadToken"]; ok {
 		var token string
@@ -783,7 +822,6 @@ func (s *mcpService) mutate(ctx context.Context, repos domainRepositories, store
 		return b
 	}
 	var result catalogSubmissionResponse
-	var err error
 	switch kind {
 	case "author":
 		var request upsertAuthorRequest

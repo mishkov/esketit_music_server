@@ -5736,16 +5736,23 @@ func validateExactTrackOrder(trackIDs, existing []int64) error {
 }
 
 func (s *domainState) validateAlbumLocked(a album) error {
-	switch {
-	case a.Title == "":
-		return fmt.Errorf("%w: title is required", errInvalidAlbum)
-	case a.ReleaseDate.IsZero():
-		return fmt.Errorf("%w: releaseDate is required", errInvalidAlbum)
+	if err := validateAlbumMetadata(a); err != nil {
+		return err
 	}
 	for _, trackID := range a.TrackIDs {
 		if _, ok := s.tracks[trackID]; !ok {
 			return fmt.Errorf("%w: trackId %d does not exist", errInvalidAlbum, trackID)
 		}
+	}
+	return nil
+}
+
+func validateAlbumMetadata(a album) error {
+	switch {
+	case a.Title == "":
+		return fmt.Errorf("%w: title is required", errInvalidAlbum)
+	case a.ReleaseDate.IsZero():
+		return fmt.Errorf("%w: releaseDate is required", errInvalidAlbum)
 	}
 	if err := validateAdditionalInfo(a.AdditionalInfo); err != nil {
 		return fmt.Errorf("%w: %v", errInvalidAlbum, err)

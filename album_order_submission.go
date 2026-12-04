@@ -79,14 +79,23 @@ type albumTrackOrderSubmissionView struct {
 // Rebuild the parent table without losing feedback, rating links or claimed MCP
 // uploads. Foreign keys remain enabled throughout this transactional migration.
 func migrateAlbumTrackOrderSubmissions(ctx context.Context, tx *sql.Tx) error {
-	return rebuildProposalSubmissions(ctx, tx, false)
+	if err := rebuildProposalSubmissions(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO permissions(code,description,created_at) VALUES(?,?,?)`, permissionAlbumsSubmitTrackOrder, "Propose album track order changes for review", formatSQLiteTime(time.Now().UTC())); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO role_permissions(role_id,permission_id) SELECT roles.id,permissions.id FROM roles CROSS JOIN permissions WHERE roles.name IN (?,?) AND permissions.code = ?`, roleAdmin, roleListener, permissionAlbumsSubmitTrackOrder)
+	return err
 }
 
-func rebuildProposalSubmissions(ctx context.Context, tx *sql.Tx, includeLyrics bool, includeTrackUpdates ...bool) error {
+func rebuildProposalSubmissions(ctx context.Context, tx *sql.Tx, additionalKinds ...string) error {
+	proposalKinds := append([]string{catalogSubmissionEntityAlbumTrackOrder}, additionalKinds...)
+	proposalTypes := "'" + strings.Join(proposalKinds, "','") + "'"
 	statements := []string{
 		`CREATE TABLE catalog_submissions_new (
 		 id INTEGER PRIMARY KEY AUTOINCREMENT,
-		 entity_type TEXT NOT NULL CHECK(entity_type IN ('author','album','track','album_track_order')),
+		 entity_type TEXT NOT NULL CHECK(entity_type IN ('author','album','track',` + proposalTypes + `)),
 		 entity_id INTEGER NOT NULL,
 		 requester_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
 		 status TEXT NOT NULL CHECK(status IN ('pending_review','changes_requested','approved','rejected','cancelled')),
@@ -108,40 +117,21 @@ func rebuildProposalSubmissions(ctx context.Context, tx *sql.Tx, includeLyrics b
 		`UPDATE import_rating_events SET submission_id = (SELECT submission_id FROM order_migration_ratings WHERE order_migration_ratings.id = import_rating_events.id) WHERE id IN (SELECT id FROM order_migration_ratings)`,
 		`UPDATE mcp_uploads SET claimed_submission_id = (SELECT claimed_submission_id FROM order_migration_uploads WHERE order_migration_uploads.token = mcp_uploads.token) WHERE token IN (SELECT token FROM order_migration_uploads)`,
 		`DROP TABLE order_migration_feedback`, `DROP TABLE order_migration_ratings`, `DROP TABLE order_migration_uploads`, `DROP TABLE order_migration_sequence`,
-		`CREATE UNIQUE INDEX idx_catalog_submissions_entity ON catalog_submissions(entity_type,entity_id) WHERE entity_type != 'album_track_order'`,
-		`CREATE UNIQUE INDEX idx_album_track_order_active ON catalog_submissions(requester_user_id,entity_id) WHERE entity_type = 'album_track_order' AND status IN ('pending_review','changes_requested')`,
+		`CREATE UNIQUE INDEX idx_catalog_submissions_entity ON catalog_submissions(entity_type,entity_id) WHERE entity_type NOT IN (` + proposalTypes + `)`,
 		`CREATE INDEX idx_catalog_submissions_requester_status ON catalog_submissions(requester_user_id,status,submitted_at,id)`,
 		`CREATE INDEX idx_catalog_submissions_review_queue ON catalog_submissions(status,requester_user_id,submitted_at,id)`,
 		`CREATE INDEX idx_mcp_submissions_requester_updated ON catalog_submissions(requester_user_id,updated_at DESC,id DESC)`,
 	}
-	if includeLyrics {
-		for i, statement := range statements {
-			statement = strings.ReplaceAll(statement, "'track','album_track_order'", "'track','album_track_order','track_lyrics'")
-			statement = strings.ReplaceAll(statement, "WHERE entity_type != 'album_track_order'", "WHERE entity_type NOT IN ('album_track_order','track_lyrics')")
-			statements[i] = statement
-		}
-		statements = append(statements, `CREATE UNIQUE INDEX idx_track_lyrics_active ON catalog_submissions(requester_user_id,entity_id) WHERE entity_type = 'track_lyrics' AND status IN ('pending_review','changes_requested')`)
-	}
-	if len(includeTrackUpdates) > 0 && includeTrackUpdates[0] {
-		for i, statement := range statements {
-			statement = strings.ReplaceAll(statement, "'album_track_order','track_lyrics'", "'album_track_order','track_lyrics','track_update'")
-			statements[i] = statement
-		}
-		statements = append(statements, "CREATE UNIQUE INDEX idx_track_update_active ON catalog_submissions(requester_user_id,entity_id) WHERE entity_type = 'track_update' AND status IN ('pending_review','changes_requested')")
+	for _, kind := range proposalKinds {
+		statements = append(statements, fmt.Sprintf(`CREATE UNIQUE INDEX idx_%s_active ON catalog_submissions(requester_user_id,entity_id)
+			WHERE entity_type = '%s' AND status IN ('pending_review','changes_requested')`, kind, kind))
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
 	}
-	if includeLyrics {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO permissions(code,description,created_at) VALUES(?,?,?)`, permissionAlbumsSubmitTrackOrder, "Propose album track order changes for review", formatSQLiteTime(time.Now().UTC())); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO role_permissions(role_id,permission_id) SELECT roles.id,permissions.id FROM roles CROSS JOIN permissions WHERE roles.name IN (?,?) AND permissions.code = ?`, roleAdmin, roleListener, permissionAlbumsSubmitTrackOrder)
-	return err
+	return nil
 }
 
 func decodeAlbumTrackOrderProposal(item catalogSubmission) (albumTrackOrderProposal, error) {

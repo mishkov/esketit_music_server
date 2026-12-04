@@ -46,6 +46,8 @@ limits. Every result supplies `structuredContent` and the equivalent text:
 | `submit_author` | requestId + currentName; optional photoUploadTokens. |
 | `submit_album` | requestId + title + authorIds + releaseDate (RFC3339); optional isPublished (defaults to true)/coverUploadToken/additionalInfo. Release date is required by the existing backend. |
 | `submit_track` | requestId + name + authorIds + albumId + audioUploadToken; required trackNumber; optional additionalInfo/sourceMetadata. |
+| `submit_author_update` | requestId + authorId + changes to currentName or photoUploadTokens. Targets an approved author. |
+| `submit_album_update` | requestId + albumId + changes to title, coverUploadToken, releaseDate, isPublished, additionalInfo, or authorIds for an album without tracks. Targets an approved album. |
 | `update_author_submission` | requestId + submissionId + expectedRevision + at least one changed author field. |
 | `update_album_submission` | requestId + submissionId + expectedRevision + at least one changed album field. |
 | `update_track_submission` | requestId + submissionId + expectedRevision + at least one changed track field. |
@@ -297,11 +299,35 @@ review queue and decision endpoints. The console previews the proposed lyrics
 against the published audio for corrections and staged audio for new tracks.
 
 
-## Changes to published tracks
+## Changes to published catalog entries
+
+`submit_author_update`, `submit_album_update`, and `submit_track_update` require
+`authors.submit`, `albums.submit`, and `tracks.submit`, respectively. In Access
+Control, add `catalog_submissions.auto_approve` to a role assigned to the MCP acting
+account to apply valid edits immediately. The migration grants this permission
+to no roles. Each successful auto-approval returns an `approved` submission with
+a decision timestamp and no reviewer ID. The permission is checked on each new
+request and applies only to these three MCP tools. New catalog entries,
+standalone lyrics and album order proposals, and resubmissions follow their
+normal review workflow.
+
+Without auto-approval, a proposal starts in `pending_review` and the published
+version stays live. Author and album proposals expose `before`, `after`,
+`current`, and `changedFields`. Use `update_author_update_submission` or
+`update_album_update_submission` on an owned `changes_requested` proposal with
+its current `expectedRevision`. If the published metadata has changed, inspect
+the comparison and send `refreshBaseline: true` to reapply just the proposed
+fields to the current metadata. Then use `resubmit_submission`.
+
+Omitted fields are preserved. Set `photoUploadTokens: []` to clear author photos
+or `coverUploadToken: null` to clear an album cover. Replacement images use owned,
+unused MCP upload tokens. Album edits preserve track membership and order.
+
+### Track audio and metadata
 
 Use `submit_track_update` to propose a correction to any published track.
-It requires `tracks.submit`, not direct catalog-edit permission. The published
-track, audio, playlists and lyrics remain live until human approval.
+It requires `tracks.submit`. The current track, audio and lyrics stay live until
+the update is approved. Playlists keep the same track ID.
 
 Search and inspect the track first. Supply `trackId` and any changed fields:
 `name`, `authorIds`, `albumId`, `trackNumber`, `additionalInfo`,

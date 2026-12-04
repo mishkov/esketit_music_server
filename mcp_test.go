@@ -122,14 +122,14 @@ func TestMCPProtocolAndAuthorization(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
 		t.Fatalf("list: %s", rec.Body.String())
 	}
-	if len(listing.Result.Tools) != 21 {
+	if len(listing.Result.Tools) != 25 {
 		t.Fatalf("tools=%d %s", len(listing.Result.Tools), rec.Body.String())
 	}
 	for _, tool := range listing.Result.Tools {
 		if _, ok := tool.InputSchema["required"].([]any); !ok {
 			t.Fatalf("invalid required schema for %s", tool.Name)
 		}
-		if tool.Name == "submit_album" || tool.Name == "update_album_submission" {
+		if tool.Name == "submit_album" || tool.Name == "update_album_submission" || tool.Name == "submit_album_update" {
 			properties := tool.InputSchema["properties"].(map[string]any)
 			field, ok := properties["isPublished"].(map[string]any)
 			if !ok || field["type"] != "boolean" {
@@ -143,6 +143,16 @@ func TestMCPProtocolAndAuthorization(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), s.accessToken) {
 		t.Fatal("credential leaked")
+	}
+	artist, err := s.store.createAuthor(upsertAuthorRequest{CurrentName: "Published artist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = invoke("tools/call", map[string]any{"name": "submit_author_update", "arguments": map[string]any{
+		"requestId": "published-artist-edit", "authorId": artist.ID, "currentName": "Corrected artist",
+	}}, s.accessToken)
+	if !strings.Contains(rec.Body.String(), `"status":"pending_review"`) {
+		t.Fatalf("published author proposal: %s", rec.Body.String())
 	}
 	rec = invoke("tools/call", map[string]any{"name": "submit_author", "arguments": map[string]any{"requestId": "bad", "currentName": "Name", "actingUserId": 999}}, s.accessToken)
 	if !strings.Contains(rec.Body.String(), `"isError":true`) || !strings.Contains(rec.Body.String(), "invalid_input") {
@@ -615,7 +625,7 @@ func TestMCPOfficialClientInteroperability(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 21 {
+	if err != nil || len(tools.Tools) != 25 {
 		t.Fatalf("tools=%v err=%v", tools, err)
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "submit_author", Arguments: map[string]any{"requestId": "sdk-author", "currentName": "SDK Artist"}})

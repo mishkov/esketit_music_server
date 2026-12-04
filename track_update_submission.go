@@ -62,7 +62,7 @@ type trackUpdateSubmissionView struct {
 }
 
 func migrateTrackUpdateSubmissions(ctx context.Context, tx *sql.Tx) error {
-	return rebuildProposalSubmissions(ctx, tx, true, true)
+	return rebuildProposalSubmissions(ctx, tx, catalogSubmissionEntityTrackLyrics, catalogSubmissionEntityTrackUpdate)
 }
 func decodeTrackUpdateProposal(sub catalogSubmission) (p trackUpdateProposal, err error) {
 	raw, err := json.Marshal(sub.Snapshot)
@@ -385,8 +385,9 @@ func trackUpdateProposalView(ctx context.Context, repos domainRepositories, sub 
 		return v, err
 	}
 	current, err := publishedTrackUpdateState(ctx, repos, p.TrackID)
+	active := sub.Status == catalogSubmissionStatusPendingReview || sub.Status == catalogSubmissionStatusChangesRequested
 	if errors.Is(err, errCatalogSubmissionNotFound) || errors.Is(err, errCatalogSubmissionState) {
-		v.IsOutdated = true
+		v.IsOutdated = active
 		return v, nil
 	}
 	if err != nil {
@@ -420,7 +421,7 @@ func trackUpdateProposalView(ctx context.Context, repos domainRepositories, sub 
 	}
 	v.Current = &current
 	v.TargetAvailable = true
-	v.IsOutdated = !reflect.DeepEqual(current, p.Before)
+	v.IsOutdated = active && !reflect.DeepEqual(current, p.Before)
 	return v, nil
 }
 func trackUpdateDependenciesReady(ctx context.Context, repos domainRepositories, sub catalogSubmission) error {

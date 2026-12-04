@@ -432,6 +432,8 @@ func buildCatalogSubmissionResponses(ctx context.Context, repositories domainRep
 
 func catalogSubmissionEntity(ctx context.Context, repositories domainRepositories, submission catalogSubmission) (any, error) {
 	switch submission.EntityType {
+	case catalogSubmissionEntityAuthorUpdate, catalogSubmissionEntityAlbumUpdate:
+		return catalogMetadataUpdateDetails(ctx, repositories, submission)
 	case catalogSubmissionEntityTrackUpdate:
 		return trackUpdateProposalView(ctx, repositories, submission)
 	case catalogSubmissionEntityTrackLyrics:
@@ -696,6 +698,10 @@ func (s *trackStore) resubmitCatalogSubmission(requesterUserID, submissionID int
 }
 
 func ensureSubmissionDependenciesReady(ctx context.Context, repositories domainRepositories, submission catalogSubmission) error {
+	if submission.EntityType == catalogSubmissionEntityAuthorUpdate || submission.EntityType == catalogSubmissionEntityAlbumUpdate {
+		_, _, err := catalogMetadataUpdateReviewTarget(ctx, repositories, submission)
+		return err
+	}
 	if submission.EntityType == catalogSubmissionEntityTrackUpdate {
 		return trackUpdateDependenciesReady(ctx, repositories, submission)
 	}
@@ -1006,8 +1012,8 @@ func (s *trackStore) approveCatalogSubmission(reviewerUserID, submissionID int64
 			return errCatalogSubmissionState
 		}
 
-		if item.EntityType == catalogSubmissionEntityTrackUpdate {
-			result.Entity, movedFrom, movedTo, err = s.applyTrackUpdateProposal(ctx, repositories, item)
+		if item.EntityType == catalogSubmissionEntityTrackUpdate || item.EntityType == catalogSubmissionEntityAuthorUpdate || item.EntityType == catalogSubmissionEntityAlbumUpdate {
+			result.Entity, movedFrom, movedTo, err = s.applyPublishedCatalogUpdate(ctx, repositories, item)
 			if err != nil {
 				return err
 			}
@@ -1087,18 +1093,9 @@ func (s *trackStore) approveCatalogSubmission(reviewerUserID, submissionID int64
 			}
 		}
 
-		item.Status = catalogSubmissionStatusApproved
-		item.UpdatedAt = now
-		item.DecidedAt = &now
-		item.DecidedByUserID = requestedByUserID(reviewerUserID)
-		item.Snapshot, err = catalogSubmissionSnapshot(result.Entity)
-		if err != nil {
+		if err := markCatalogSubmissionApproved(ctx, repositories, &item, result.Entity, requestedByUserID(reviewerUserID), now); err != nil {
 			return err
 		}
-		if err := repositories.submissions.UpdateSubmission(ctx, item); err != nil {
-			return err
-		}
-		item.Revision++
 		lease.HeartbeatAt, lease.ExpiresAt = now, now.Add(catalogReviewLeaseTTL)
 		if err := repositories.submissions.UpdateReviewLease(ctx, lease, now); err != nil {
 			return err
@@ -1110,7 +1107,37 @@ func (s *trackStore) approveCatalogSubmission(reviewerUserID, submissionID int64
 		result.catalogSubmission, result.Feedback = item, feedback
 		return nil
 	})
-	if err != nil && movedFrom != "" && movedTo != "" {
+	return result, finishSubmissionAudioPublication(err, movedFrom, movedTo)
+}
+
+func (s *trackStore) applyPublishedCatalogUpdate(ctx context.Context, repos domainRepositories, sub catalogSubmission) (any, string, string, error) {
+	switch sub.EntityType {
+	case catalogSubmissionEntityTrackUpdate:
+		return s.applyTrackUpdateProposal(ctx, repos, sub)
+	case catalogSubmissionEntityAuthorUpdate, catalogSubmissionEntityAlbumUpdate:
+		proposal, err := applyCatalogMetadataUpdate(ctx, repos, sub)
+		return proposal, "", "", err
+	default:
+		return nil, "", "", errCatalogSubmissionState
+	}
+}
+
+func markCatalogSubmissionApproved(ctx context.Context, repos domainRepositories, item *catalogSubmission, entity any, reviewerID *int64, now time.Time) error {
+	snapshot, err := catalogSubmissionSnapshot(entity)
+	if err != nil {
+		return err
+	}
+	item.Status, item.Snapshot = catalogSubmissionStatusApproved, snapshot
+	item.UpdatedAt, item.DecidedAt, item.DecidedByUserID = now, &now, reviewerID
+	if err := repos.submissions.UpdateSubmission(ctx, *item); err != nil {
+		return err
+	}
+	item.Revision++
+	return nil
+}
+
+func finishSubmissionAudioPublication(err error, movedFrom, movedTo string) error {
+	if err != nil && movedTo != "" {
 		rollbackErr := os.Remove(movedTo)
 		if rollbackErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove unpublished audio after failed approval: %w", rollbackErr))
@@ -1121,7 +1148,7 @@ func (s *trackStore) approveCatalogSubmission(reviewerUserID, submissionID int64
 			log.Printf("catalog submission approval left staged audio for startup cleanup: %s", safeOperationalError(cleanupErr))
 		}
 	}
-	return result, err
+	return err
 }
 
 func checkCatalogDependency(ctx context.Context, repositories domainRepositories, entityType string, entityID int64, requirePublished bool) error {
