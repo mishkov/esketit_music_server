@@ -12,8 +12,9 @@ submissions through the existing review permissions.
 
 ## Deployment
 
-For a first production rollout on the existing systemd VPS, follow the
-[step-by-step VPS runbook](agent/VPS-SETUP.md).
+The production workflow deploys the agent alongside the Go API on every push to
+`main`. Follow the [VPS runbook](agent/VPS-SETUP.md) for the initial setup and
+the [deployment user's permissions](agent/VPS-SETUP.md#enable-automatic-deployments).
 
 1. Choose the MCP service account in the console. Separately assign `agent.use`
    to the intended chat users using Access Control. A reviewer should use a

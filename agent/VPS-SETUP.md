@@ -19,16 +19,10 @@ df -h /opt /var/lib
 ```
 
 Check that your production deployment and off-host catalog/media backups are
-current. Review the backend PR and wait for checks before merging it. The
-existing production GitHub Actions workflow deploys Go when main changes. Its
-deploy script takes and verifies a SQLite backup under
-`/var/lib/esketit_music_server/backups/`, then starts the new binary. Migration
-15 adds `agent.use` automatically, with no automatic grants. The Go release
-archive contains only the binary and release metadata, so install the Python
-worker separately in step 3.
-
-After the deploy workflow succeeds, check `/healthz` again and record the new
-`REVISION`. Leave the app PR unmerged while setting up and verifying the worker.
+current. The deployed Go revision must already include the agent gateway.
+Migration 15 adds `agent.use`. Grant it in step 5 after verifying the worker.
+Record the Go `REVISION` for the worker bootstrap in step 3. Complete the VPS
+setup and CI permissions before merging the automatic deployment workflow.
 
 ## 2. Create the PostgreSQL database and worker identity
 
@@ -80,6 +74,7 @@ sudo install -d -m 0755 "$agent_release"
 sudo tar -xzf "$HOME/esketit-agent-$revision.tar.gz" -C "$agent_release"
 sudo python3 -m venv "$agent_release/venv"
 sudo "$agent_release/venv/bin/python" -m pip install "$agent_release/agent"
+printf '%s\n' "$revision" | sudo tee "$agent_release/REVISION" >/dev/null
 sudo ln -sfnT "$agent_release" /opt/esketit-agent/current
 ```
 
@@ -196,6 +191,36 @@ The optional downloader MCP is a separate setup. Leave
 already works with the configured OpenAI key. If you later add a downloader,
 make its output available to the worker under `AGENT_MEDIA_ROOT`.
 
+## Enable automatic deployments
+
+Grant the SSH user configured as `VPS_USER` in the GitHub `production`
+environment access to the agent release directories. The `esketit-agent`
+systemd unit must run as `esketit_agent`, as shown in step 5. Leave the unit,
+credentials, and data directory under their existing ownership.
+
+```bash
+deploy_user='<production VPS_USER>'
+sudo chown "$deploy_user" /opt/esketit-agent /opt/esketit-agent/releases
+sudo chmod 0755 /opt/esketit-agent /opt/esketit-agent/releases
+sudo visudo -f /etc/sudoers.d/esketit-agent-deploy
+```
+
+Add this rule with the actual `VPS_USER` in place of `DEPLOY_USER`.
+
+```sudoers
+DEPLOY_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart esketit-agent.service
+```
+
+The production workflow reuses the backend SSH configuration and incoming
+directory. It deploys both services from each push to `main`, including merges.
+GitHub queues production runs so they deploy one at a time. The workflow tests
+both services, installs the worker's Python dependencies on the VPS before
+deploying Go, and then restarts the worker and verifies both revision markers.
+The VPS needs access to its configured Python package index. If the worker
+fails its health check, the workflow restores the previous worker, reports a
+failure, and keeps the healthy Go release. Rerunning the workflow for the same
+revision reuses its staged worker and healthy Go release.
+
 ## 6. Ship the app and verify notifications
 
 Before merging the app PR, set the app repository's GitHub Actions variable
@@ -235,8 +260,10 @@ Back up the production agent PostgreSQL database separately with
 Keep those alongside the existing SQLite/media backup plan. Confirm you can
 restore them before relying on the agent for work in progress.
 
-For a worker upgrade, stage a new release as in step 3, back up PostgreSQL,
-stop the worker, update `/opt/esketit-agent/current`, start it and run the smoke
+The workflow retains worker releases under `/opt/esketit-agent/releases`.
+Monitor disk usage and retain the current and previous releases when removing
+old ones. For a manual worker rollback, stop the worker, point
+`/opt/esketit-agent/current` at the previous release, start it and run the smoke
 checks. To turn off chat while preserving state, stop the worker, move the
 Go `agent.conf` drop-in out of its service drop-in directory, reload systemd
 and restart Go. Reinstall that drop-in to re-enable the feature. The Go deploy
