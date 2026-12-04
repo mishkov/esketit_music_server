@@ -299,17 +299,31 @@ review queue and decision endpoints. The console previews the proposed lyrics
 against the published audio for corrections and staged audio for new tracks.
 
 
+## Automatic approval
+
+Assign `catalog_submissions.auto_approve` to a role held by the MCP acting account
+to approve eligible `submit_author`, `submit_album`, and `submit_track` calls as they
+arrive. The corresponding submission permission is also required. Submit new
+authors first, then the album, then its tracks. Authors must be approved before
+their albums can be approved. A track requires its album and all credited
+authors to be approved.
+
+If a valid dependency is awaiting approval, the new submission starts in
+`pending_review` and the response lists its dependencies. Later approvals of
+those dependencies leave the submission in the normal review queue. Invalid
+submissions still return errors. Read the returned status before treating an
+item as published.
+
+The same permission applies to `submit_author_update`, `submit_album_update`, and
+`submit_track_update`. A successful automatic approval returns an `approved`
+submission with a decision timestamp and no reviewer ID. The permission is
+checked on each new request. Standalone lyrics, album order proposals, and
+resubmissions follow their normal review workflow.
+
 ## Changes to published catalog entries
 
 `submit_author_update`, `submit_album_update`, and `submit_track_update` require
-`authors.submit`, `albums.submit`, and `tracks.submit`, respectively. In Access
-Control, add `catalog_submissions.auto_approve` to a role assigned to the MCP acting
-account to apply valid edits immediately. The migration grants this permission
-to no roles. Each successful auto-approval returns an `approved` submission with
-a decision timestamp and no reviewer ID. The permission is checked on each new
-request and applies only to these three MCP tools. New catalog entries,
-standalone lyrics and album order proposals, and resubmissions follow their
-normal review workflow.
+`authors.submit`, `albums.submit`, and `tracks.submit`, respectively.
 
 Without auto-approval, a proposal starts in `pending_review` and the published
 version stays live. Author and album proposals expose `before`, `after`,

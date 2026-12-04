@@ -45,6 +45,12 @@ func migrateCatalogMetadataUpdates(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+func migrateCatalogAutoApprovalDescription(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "UPDATE permissions SET description = ? WHERE code = ?",
+		"Automatically approve eligible MCP submissions for authors, albums, and tracks", permissionCatalogAutoApprove)
+	return err
+}
+
 func decodeCatalogMetadataUpdate(sub catalogSubmission) (catalogMetadataUpdate, error) {
 	var proposal catalogMetadataUpdate
 	raw, err := json.Marshal(sub.Snapshot)

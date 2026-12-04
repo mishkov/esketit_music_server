@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-func grantMCPUpdateAutoApproval(t *testing.T, s *mcpService, userID int64) {
+func grantMCPAutoApproval(t *testing.T, s *mcpService, userID int64) {
 	t.Helper()
-	admin, err := s.store.createAccessRole(1, upsertAccessRoleRequest{Name: "Trusted MCP editor"})
+	admin, err := s.store.createAccessRole(1, upsertAccessRoleRequest{Name: "Trusted MCP submitter"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestMCPPublishedMetadataUpdateReview(t *testing.T) {
 
 func TestMCPPublishedUpdatesAutoApprove(t *testing.T) {
 	s, owner := newMCPTestService(t)
-	grantMCPUpdateAutoApproval(t, s, owner.ID)
+	grantMCPAutoApproval(t, s, owner.ID)
 	record, _, artist := trackNumberFixture(t, s.store)
 	photo := uploadMCP(t, s, "author_photo", "new-photo", "photo.png", catalogTestPNG(t, 2, 2))
 	cover := uploadMCP(t, s, "album_cover", "new-cover", "cover.png", catalogTestPNG(t, 2, 2))
@@ -147,15 +147,11 @@ func TestMCPPublishedUpdatesAutoApprove(t *testing.T) {
 	if err != nil || len(staged) != 0 {
 		t.Fatalf("staged files = %v, %v", staged, err)
 	}
-	newAuthor := callMCP(t, s, "submit_author", map[string]any{"requestId": "new-artist", "currentName": "New artist"})
-	if newAuthor["status"] != catalogSubmissionStatusPendingReview {
-		t.Fatalf("auto-approval reached a new catalog submission: %v", newAuthor)
-	}
 }
 
 func TestMCPAutoApprovalRollsBackPublishedAudioIfReceiptFails(t *testing.T) {
 	s, owner := newMCPTestService(t)
-	grantMCPUpdateAutoApproval(t, s, owner.ID)
+	grantMCPAutoApproval(t, s, owner.ID)
 	record, _, _ := trackNumberFixture(t, s.store)
 	id := record.TrackIDs[0]
 	token := trackUpdateTestAudio(t, s, "rollback-replacement")

@@ -35,6 +35,7 @@ func defaultSchemaMigrations() []schemaMigration {
 		{version: 15, name: "agent conversation access", apply: migrateAgentPermission},
 		{version: 16, name: "account deletion requests", apply: migrateAccountDeletion},
 		{version: 17, name: "reviewed catalog metadata updates and MCP auto-approval", apply: migrateCatalogMetadataUpdates},
+		{version: 18, name: "MCP catalog submission auto-approval description", apply: migrateCatalogAutoApprovalDescription},
 	}
 }
 
