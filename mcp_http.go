@@ -317,7 +317,7 @@ func mcpToolSpecs() []mcpToolSpec {
 			}
 			req := []string{"requestId"}
 			name := "submit_" + entityType
-			description := "Submit a new " + entityType + " for human review. Search first. Use entity IDs for relationships and HTTP upload tokens for files."
+			description := "Submit a new " + entityType + ". Valid submissions are approved immediately with catalog_submissions.auto_approve and approved dependencies; otherwise they enter review. Search first. Use entity IDs for relationships and HTTP upload tokens for files."
 			if create {
 				req = append(req, required[entityType]...)
 			} else {

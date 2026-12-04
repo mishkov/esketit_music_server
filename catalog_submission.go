@@ -1012,85 +1012,9 @@ func (s *trackStore) approveCatalogSubmission(reviewerUserID, submissionID int64
 			return errCatalogSubmissionState
 		}
 
-		if item.EntityType == catalogSubmissionEntityTrackUpdate || item.EntityType == catalogSubmissionEntityAuthorUpdate || item.EntityType == catalogSubmissionEntityAlbumUpdate {
-			result.Entity, movedFrom, movedTo, err = s.applyPublishedCatalogUpdate(ctx, repositories, item)
-			if err != nil {
-				return err
-			}
-		} else if item.EntityType == catalogSubmissionEntityTrackLyrics {
-			result.Entity, err = applyTrackLyricsProposal(ctx, repositories, item)
-			if err != nil {
-				return err
-			}
-		} else if item.EntityType == catalogSubmissionEntityAlbumTrackOrder {
-			result.Entity, err = applyAlbumTrackOrderProposal(ctx, repositories, item)
-			if err != nil {
-				return err
-			}
-		} else if item.EntityType == catalogSubmissionEntityTrack {
-			trackItem, ok, err := repositories.catalog.FindTrackByID(ctx, item.EntityID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return errCatalogSubmissionNotFound
-			}
-			if err := checkCatalogDependencies(ctx, repositories, item.EntityID, true); err != nil {
-				return err
-			}
-			upload, ok, err := repositories.submissions.FindSubmissionUploadByTrack(ctx, trackItem.ID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return errCatalogUploadNotFound
-			}
-			publishedName, sourcePath, targetPath, err := s.publishStagedAudioToLibrary(upload)
-			if err != nil {
-				return err
-			}
-			movedFrom, movedTo = sourcePath, targetPath
-			trackItem.AudioFilePath = "/api/songs/" + url.PathEscape(publishedName)
-			trackItem.PublicationStatus = catalogPublicationPublished
-			trackItem.RequestedByUserID = nil
-			if err := repositories.catalog.UpdateTrack(ctx, trackItem); err != nil {
-				return err
-			}
-			if err := repositories.submissions.DeleteSubmissionUpload(ctx, upload.Token); err != nil {
-				return err
-			}
-			if err := repositories.submissions.InsertRatingEvent(ctx, item.RequesterUserID, item.ID, requestedByUserID(reviewerUserID),
-				fmt.Sprintf("submission:%d:track-approved", item.ID), "track_approved", 10, "track approved", now); err != nil {
-				return err
-			}
-			if _, hasLyrics, err := repositories.lyrics.FindByTrackID(ctx, trackItem.ID); err != nil {
-				return err
-			} else if hasLyrics {
-				if err := repositories.submissions.InsertRatingEvent(ctx, item.RequesterUserID, item.ID, requestedByUserID(reviewerUserID),
-					fmt.Sprintf("submission:%d:lyrics-bonus", item.ID), "lyrics_bonus", 5, "approved track includes lyrics", now); err != nil {
-					return err
-				}
-			}
-			result.Entity = trackItem
-		} else {
-			if item.EntityType == catalogSubmissionEntityAlbum {
-				albumItem, ok, err := repositories.catalog.FindAlbumByID(ctx, item.EntityID)
-				if err != nil {
-					return err
-				}
-				if !ok {
-					return errCatalogSubmissionNotFound
-				}
-				for _, authorID := range albumItem.AuthorIDs {
-					if err := checkCatalogDependency(ctx, repositories, catalogSubmissionEntityAuthor, authorID, true); err != nil {
-						return err
-					}
-				}
-			}
-			result.Entity, err = setCatalogEntityPublication(ctx, repositories, item.EntityType, item.EntityID, catalogPublicationPublished, nil)
-			if err != nil {
-				return err
-			}
+		result.Entity, movedFrom, movedTo, err = s.applyCatalogSubmissionApproval(ctx, repositories, item, requestedByUserID(reviewerUserID), now)
+		if err != nil {
+			return err
 		}
 
 		if err := markCatalogSubmissionApproved(ctx, repositories, &item, result.Entity, requestedByUserID(reviewerUserID), now); err != nil {
@@ -1110,16 +1034,83 @@ func (s *trackStore) approveCatalogSubmission(reviewerUserID, submissionID int64
 	return result, finishSubmissionAudioPublication(err, movedFrom, movedTo)
 }
 
-func (s *trackStore) applyPublishedCatalogUpdate(ctx context.Context, repos domainRepositories, sub catalogSubmission) (any, string, string, error) {
-	switch sub.EntityType {
+func (s *trackStore) applyCatalogSubmissionApproval(ctx context.Context, repos domainRepositories, item catalogSubmission, reviewerID *int64, now time.Time) (any, string, string, error) {
+	switch item.EntityType {
 	case catalogSubmissionEntityTrackUpdate:
-		return s.applyTrackUpdateProposal(ctx, repos, sub)
+		return s.applyTrackUpdateProposal(ctx, repos, item)
 	case catalogSubmissionEntityAuthorUpdate, catalogSubmissionEntityAlbumUpdate:
-		proposal, err := applyCatalogMetadataUpdate(ctx, repos, sub)
-		return proposal, "", "", err
-	default:
-		return nil, "", "", errCatalogSubmissionState
+		entity, err := applyCatalogMetadataUpdate(ctx, repos, item)
+		return entity, "", "", err
+	case catalogSubmissionEntityTrackLyrics:
+		entity, err := applyTrackLyricsProposal(ctx, repos, item)
+		return entity, "", "", err
+	case catalogSubmissionEntityAlbumTrackOrder:
+		entity, err := applyAlbumTrackOrderProposal(ctx, repos, item)
+		return entity, "", "", err
+	case catalogSubmissionEntityTrack:
+		return s.publishCatalogTrackSubmission(ctx, repos, item, reviewerID, now)
+	case catalogSubmissionEntityAlbum:
+		albumItem, ok, err := repos.catalog.FindAlbumByID(ctx, item.EntityID)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !ok {
+			return nil, "", "", errCatalogSubmissionNotFound
+		}
+		for _, authorID := range albumItem.AuthorIDs {
+			if err := checkCatalogDependency(ctx, repos, catalogSubmissionEntityAuthor, authorID, true); err != nil {
+				return nil, "", "", err
+			}
+		}
 	}
+	entity, err := setCatalogEntityPublication(ctx, repos, item.EntityType, item.EntityID, catalogPublicationPublished, nil)
+	return entity, "", "", err
+}
+
+func (s *trackStore) publishCatalogTrackSubmission(ctx context.Context, repos domainRepositories, item catalogSubmission, reviewerID *int64, now time.Time) (any, string, string, error) {
+	trackItem, ok, err := repos.catalog.FindTrackByID(ctx, item.EntityID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if !ok {
+		return nil, "", "", errCatalogSubmissionNotFound
+	}
+	if err := checkCatalogDependencies(ctx, repos, item.EntityID, true); err != nil {
+		return nil, "", "", err
+	}
+	upload, ok, err := repos.submissions.FindSubmissionUploadByTrack(ctx, trackItem.ID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if !ok {
+		return nil, "", "", errCatalogUploadNotFound
+	}
+	publishedName, sourcePath, targetPath, err := s.publishStagedAudioToLibrary(upload)
+	if err != nil {
+		return nil, "", "", err
+	}
+	trackItem.AudioFilePath = "/api/songs/" + url.PathEscape(publishedName)
+	trackItem.PublicationStatus = catalogPublicationPublished
+	trackItem.RequestedByUserID = nil
+	if err := repos.catalog.UpdateTrack(ctx, trackItem); err != nil {
+		return nil, sourcePath, targetPath, err
+	}
+	if err := repos.submissions.DeleteSubmissionUpload(ctx, upload.Token); err != nil {
+		return nil, sourcePath, targetPath, err
+	}
+	if err := repos.submissions.InsertRatingEvent(ctx, item.RequesterUserID, item.ID, reviewerID,
+		fmt.Sprintf("submission:%d:track-approved", item.ID), "track_approved", 10, "track approved", now); err != nil {
+		return nil, sourcePath, targetPath, err
+	}
+	if _, hasLyrics, err := repos.lyrics.FindByTrackID(ctx, trackItem.ID); err != nil {
+		return nil, sourcePath, targetPath, err
+	} else if hasLyrics {
+		if err := repos.submissions.InsertRatingEvent(ctx, item.RequesterUserID, item.ID, reviewerID,
+			fmt.Sprintf("submission:%d:lyrics-bonus", item.ID), "lyrics_bonus", 5, "approved track includes lyrics", now); err != nil {
+			return nil, sourcePath, targetPath, err
+		}
+	}
+	return trackItem, sourcePath, targetPath, nil
 }
 
 func markCatalogSubmissionApproved(ctx context.Context, repos domainRepositories, item *catalogSubmission, entity any, reviewerID *int64, now time.Time) error {
