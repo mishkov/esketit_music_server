@@ -9,7 +9,7 @@ point its DNS records at the VPS. Otherwise, pass the bare public IP to
 
 ```bash
 sudo apt update
-sudo apt install -y docker.io docker-compose-v2 git curl python3
+sudo apt install -y docker.io docker-buildx docker-compose-v2 git curl python3
 git clone https://github.com/mishkov/esketit_music_server.git
 cd esketit_music_server
 sudo ./deploy/compose.sh install music.example.com

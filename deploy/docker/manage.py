@@ -95,8 +95,16 @@ def run(command, **options):
 
 def release_image(version, build):
     if build:
+        try:
+            run(["docker", "buildx", "version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            raise DeploymentError(
+                "Buildx is required for --build. With Ubuntu's docker.io package, "
+                "run sudo apt install -y docker-buildx and retry."
+            ) from None
         image = f"esketit-music-local:{secrets.token_hex(8)}"
-        run(["docker", "build", "-f", FILES / "Dockerfile", "-t", image, FILES.parents[1]])
+        run(["docker", "buildx", "build", "--load", "-f", FILES / "Dockerfile",
+             "-t", image, FILES.parents[1]])
         return image
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", version):
         raise DeploymentError("Enter a valid release tag, such as v1.2.0.")

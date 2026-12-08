@@ -2,11 +2,31 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from manage import Deployment, DeploymentError, caddyfile, public_address
+from manage import Deployment, DeploymentError, caddyfile, public_address, release_image
+
+
+class ImageBuildTests(unittest.TestCase):
+    @patch("manage.run")
+    def test_missing_buildx_reports_package_to_install(self, run):
+        run.side_effect = subprocess.CalledProcessError(1, ["docker", "buildx", "version"])
+        with self.assertRaisesRegex(DeploymentError, "sudo apt install -y docker-buildx"):
+            release_image("latest", build=True)
+        run.assert_called_once_with(["docker", "buildx", "version"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    @patch("manage.run")
+    def test_source_build_loads_image_into_docker(self, run):
+        image = release_image("latest", build=True)
+        version_check, build = run.call_args_list
+        self.assertEqual(version_check.args[0], ["docker", "buildx", "version"])
+        command = build.args[0]
+        self.assertEqual(command[:4], ["docker", "buildx", "build", "--load"])
+        self.assertEqual(command[command.index("-t") + 1], image)
 
 
 class DeploymentTests(unittest.TestCase):

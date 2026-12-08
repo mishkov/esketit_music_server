@@ -41,7 +41,7 @@ music.example.com {
 CADDY
 
 printf 'AUTH_SECRET=%s\n' "$(openssl rand -hex 32)" > "$test_dir/server.env"
-docker build -f deploy/docker/Dockerfile -t "$ESKETIT_IMAGE" .
+docker buildx build --load -f deploy/docker/Dockerfile -t "$ESKETIT_IMAGE" .
 "${compose[@]}" up -d --wait --wait-timeout 60 api
 test -z "$("${compose[@]}" port api 8080 2>/dev/null || true)"
 
