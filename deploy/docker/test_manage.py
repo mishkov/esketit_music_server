@@ -1,0 +1,104 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from manage import Deployment, DeploymentError, caddyfile, public_address
+
+
+class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.deployment = Deployment(Path(directory))
+        self.deployment.state = {
+            "address": "music.example.com",
+            "image": "old",
+            "previous": None,
+            "pending": None,
+            "admin_ready": True,
+        }
+        self.deployment.save()
+        self.events = []
+
+        def mock_backup():
+            self.events.append(("backup",))
+            return "tracks_db.sqlite"
+
+        def mock_start(image):
+            saved = json.loads(self.deployment.state_path.read_text())
+            self.events.append(("start", image, saved["pending"]))
+
+        self.enterContext(patch("manage.ensure_image"))
+        self.enterContext(patch.object(self.deployment, "compose",
+                                       side_effect=lambda *args: self.events.append(args)))
+        self.enterContext(patch.object(self.deployment, "backup", side_effect=mock_backup))
+        self.enterContext(patch.object(self.deployment, "start_api", side_effect=mock_start))
+        self.wait = self.enterContext(patch.object(self.deployment, "wait"))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_backup_is_recorded_before_candidate_start(self):
+        self.deployment.change_release("new")
+        snapshot = {"image": "new", "backup": "tracks_db.sqlite"}
+        self.assertEqual(self.events, [("stop", "api"), ("backup",), ("start", "new", snapshot)])
+        self.wait.assert_called_once_with(public=True)
+        self.assertEqual(self.deployment.state["image"], "new")
+        self.assertIsNone(self.deployment.state["pending"])
+        self.assertEqual(self.deployment.state["previous"],
+                         {"image": "old", "backup": "tracks_db.sqlite"})
+
+    def test_failed_backup_restarts_current_image(self):
+        self.deployment.backup.side_effect = DeploymentError("missing backup")
+        with self.assertRaisesRegex(DeploymentError, "missing backup"):
+            self.deployment.change_release("new")
+        self.assertEqual(self.events, [("stop", "api"), ("start", "old", None)])
+        self.assertIsNone(self.deployment.state["pending"])
+
+    def test_failed_health_check_retains_snapshot_for_explicit_restore(self):
+        self.wait.side_effect = DeploymentError("unhealthy HTTPS")
+        with self.assertRaisesRegex(DeploymentError, "unhealthy HTTPS"):
+            self.deployment.change_release("new")
+        self.assertEqual(self.deployment.state["image"], "old")
+        pending = self.deployment.state["pending"]
+        self.assertEqual(pending, {"image": "new", "backup": "tracks_db.sqlite"})
+        self.assertEqual(self.events[-1], ("start", "old", pending))
+
+        self.deployment.backups.mkdir()
+        (self.deployment.backups / pending["backup"]).touch()
+        with patch.object(self.deployment, "restore") as restore:
+            self.wait.side_effect = None
+            self.deployment.rollback(restore_db=True)
+        restore.assert_called_once_with("tracks_db.sqlite")
+        self.assertIsNone(self.deployment.state["pending"])
+
+    def test_proxy_starts_after_admin_setup(self):
+        self.deployment.state["admin_ready"] = False
+        with patch.object(self.deployment, "configure_admin",
+                          side_effect=lambda: self.events.append(("admin",))):
+            self.deployment.install("music.example.com", "latest", False)
+        self.assertEqual(self.events, [("start", "old", None), ("admin",),
+                                       ("up", "-d", "--no-deps", "caddy")])
+        self.assertTrue(json.loads(self.deployment.state_path.read_text())["admin_ready"])
+
+    def test_failed_https_probe_returns_unhealthy_status(self):
+        with patch.object(self.deployment, "probe", side_effect=[True, False]):
+            self.assertEqual(self.deployment.status(), 1)
+
+
+class AddressTests(unittest.TestCase):
+    def test_ip_uses_explicit_acme_profile_and_sni(self):
+        for address in ("1.1.1.1", "2606:4700:4700::1111"):
+            config = caddyfile(public_address(address))
+            self.assertIn(f"default_sni {address}", config)
+            self.assertIn("profile shortlived", config)
+            self.assertIn("reverse_proxy api:8080", config)
+        self.assertNotIn("profile shortlived", caddyfile(public_address("Music.example.com")))
+
+    def test_only_accepts_hostnames_or_public_ip_literals(self):
+        for address in ("http://example.com", "example.com:8443", "127.0.0.1",
+                        "192.168.1.1", "[::1]", "1.1.1.1\nrespond hi"):
+            with self.subTest(address=address), self.assertRaises(DeploymentError):
+                public_address(address)

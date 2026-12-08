@@ -66,3 +66,19 @@ jobs:
 
       - name: Test deployment archive validation
         run: ./deploy/deploy-release_test.sh
+
+  compose-checks:
+    name: Compose deployment checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test release and recovery commands
+        run: python3 -m unittest discover -s deploy/docker -p 'test_*.py'
+
+      - name: Test the container and HTTPS proxy
+        run: bash deploy/docker/smoke_test.sh
