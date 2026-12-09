@@ -43,7 +43,9 @@ CADDY
 printf 'AUTH_SECRET=%s\n' "$(openssl rand -hex 32)" > "$test_dir/server.env"
 docker buildx build --load -f deploy/docker/Dockerfile -t "$ESKETIT_IMAGE" .
 "${compose[@]}" up -d --wait --wait-timeout 60 api
-test -z "$("${compose[@]}" port api 8080 2>/dev/null || true)"
+api_container=$("${compose[@]}" ps -q api)
+docker inspect --format '{{json .HostConfig.PortBindings}}' "$api_container" \
+  | jq -e '(. // {}) | length == 0'
 
 printf '%s' '{"email":"admin@example.com","password":"testing-password"}' \
   | "${compose[@]}" exec -T api curl -fsS -H 'Content-Type: application/json' \

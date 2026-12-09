@@ -42,6 +42,7 @@ RUN set -eu; \
     unzip -q "$deno_asset.zip" deno; \
     sha256sum -c "$deno_asset.sha256sum"; \
     install -m 0755 deno yt-dlp /usr/local/bin/; \
+    cd /; \
     rm -rf "$downloads"; \
     /usr/local/bin/deno --version; \
     /usr/local/bin/yt-dlp --version
