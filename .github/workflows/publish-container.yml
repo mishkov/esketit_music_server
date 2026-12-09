@@ -1,6 +1,9 @@
 name: Publish server container
 
 on:
+  push:
+    branches:
+      - main
   release:
     types: [published]
 
@@ -14,13 +17,35 @@ concurrency:
 
 jobs:
   publish:
+    if: github.event_name == 'push' || github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Check out the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Determine the image tag
+        id: version
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          PRERELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="$(python3 deploy/docker/container_version.py --base "$BASE_SHA")"
+          else
+            if [[ ! "$PRERELEASE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ||
+                  "$PRERELEASE_TAG" == latest ||
+                  "$PRERELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Use a Docker-compatible prerelease tag, such as v0.1.0-rc.1." >&2
+              exit 1
+            fi
+            tag="$PRERELEASE_TAG"
+          fi
+          printf 'tag=%s\nimage=ghcr.io/%s\n' "$tag" "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - name: Enable ARM64 builds
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -30,27 +55,49 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build and publish the release
+      - name: Build and publish the versioned image
+        id: image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          IMAGE: ${{ steps.version.outputs.image }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || "$RELEASE_TAG" == latest ]]; then
-            echo "Use a Docker-compatible version tag distinct from latest." >&2
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref="$IMAGE:$TAG"
+          if manifest="$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$ref" 2>&1)"; then
+            if [[ "$(jq -r '.annotations["org.opencontainers.image.revision"] // empty' <<<"$manifest")" != "$GITHUB_SHA" ]]; then
+              echo "Image tag $ref already exists. Choose a new version." >&2
+              exit 1
+            fi
+            digest="$(jq -er '.digest' <<<"$manifest")"
+            printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$manifest" != *'not found'* && "$manifest" != *'manifest unknown'* ]]; then
+            printf '%s\n' "$manifest" >&2
             exit 1
           fi
 
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          tags=(--tag "$image:$RELEASE_TAG")
-          if [[ "$PRERELEASE" == false ]]; then
-            tags+=(--tag "$image:latest")
-          fi
-
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx build --platform linux/amd64,linux/arm64 \
             --file deploy/docker/Dockerfile \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$RELEASE_TAG" \
-            "${tags[@]}" --push .
+            --label "org.opencontainers.image.version=$TAG" \
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$ref" --metadata-file "$RUNNER_TEMP/esketit-image.json" --push .
+          digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/esketit-image.json")"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Publish latest for the current main commit
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ steps.version.outputs.image }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          main_tip="$(git ls-remote origin refs/heads/main | cut -f 1)"
+          if [[ "$main_tip" == "$GITHUB_SHA" ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          else
+            echo "A newer commit is on main. Keeping this image under its version tag."
+          fi
