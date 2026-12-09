@@ -20,12 +20,13 @@ class ImageBuildTests(unittest.TestCase):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     @patch("manage.run")
-    def test_source_build_loads_image_into_docker(self, run):
+    def test_source_build_loads_image_and_preserves_step_output(self, run):
         image = release_image("latest", build=True)
         version_check, build = run.call_args_list
         self.assertEqual(version_check.args[0], ["docker", "buildx", "version"])
         command = build.args[0]
         self.assertEqual(command[:4], ["docker", "buildx", "build", "--load"])
+        self.assertIn("--progress=plain", command)
         self.assertEqual(command[command.index("-t") + 1], image)
 
 
@@ -102,6 +103,23 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.events, [("start", "old", None), ("admin",),
                                        ("up", "-d", "--no-deps", "caddy")])
         self.assertTrue(json.loads(self.deployment.state_path.read_text())["admin_ready"])
+
+    def test_invalid_admin_credentials_report_validation_error_before_starting_proxy(self):
+        self.deployment.state["admin_ready"] = False
+        self.deployment.save()
+        self.deployment.compose.side_effect = [
+            subprocess.CompletedProcess(["sqlite3"], 0, stdout="0\n"),
+            subprocess.CalledProcessError(22, ["curl"],
+                                          output="password must be at least 8 characters\n"),
+        ]
+        with (patch("manage.sys.stdin.isatty", return_value=True),
+              patch("builtins.input", return_value="admin@example.com"),
+              patch("manage.getpass.getpass", return_value="short"),
+              self.assertRaisesRegex(DeploymentError, "password must be at least 8 characters")):
+            self.deployment.install("music.example.com", "latest", False)
+        self.assertIn("--fail-with-body", self.deployment.compose.call_args.args)
+        self.assertEqual(self.deployment.compose.call_count, 2)
+        self.assertFalse(json.loads(self.deployment.state_path.read_text())["admin_ready"])
 
     def test_failed_https_probe_returns_unhealthy_status(self):
         with patch.object(self.deployment, "probe", side_effect=[True, False]):

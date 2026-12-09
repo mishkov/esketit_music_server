@@ -15,10 +15,10 @@ cd esketit_music_server
 sudo ./deploy/compose.sh install music.example.com
 ```
 
-Enter the admin email and password when prompted. The installer creates the
-account before starting the public proxy. It prints the HTTPS address when
-the certificate and API pass verification. Use that address in the Esketit
-Music app. From another machine, verify reachability with
+Enter the admin email and a unique password of at least eight characters when
+prompted. The installer creates the account before starting the public proxy.
+It prints the HTTPS address when the certificate and API pass verification.
+Use that address in the Esketit Music app. From another machine, verify reachability with
 `curl -fsS https://music.example.com/healthz`.
 
 The installer pulls a published image by default. To try the current checkout

@@ -22,7 +22,7 @@ REPO = "ghcr.io/mishkov/esketit_music_server"
 DEFAULT_DIRECTORY = Path("/opt/esketit-compose")
 HEALTH_RESPONSE = '{"status":"ok"}'
 SQLITE_HEADER = b"SQLite format 3\0"
-CURL = ("curl", "--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "3")
+CURL = ("curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "3")
 
 
 class DeploymentError(Exception):
@@ -103,7 +103,7 @@ def release_image(version, build):
                 "run sudo apt install -y docker-buildx and retry."
             ) from None
         image = f"esketit-music-local:{secrets.token_hex(8)}"
-        run(["docker", "buildx", "build", "--load", "-f", FILES / "Dockerfile",
+        run(["docker", "buildx", "build", "--load", "--progress=plain", "-f", FILES / "Dockerfile",
              "-t", image, FILES.parents[1]])
         return image
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", version):
@@ -160,10 +160,11 @@ class Deployment:
     def probe(self, public=False):
         if public:
             host = authority(self.state["address"])
-            command = [*CURL, "--connect-to", f"{host}:443:127.0.0.1:443", self.url + "/healthz"]
+            command = [*CURL, "--fail", "--connect-to", f"{host}:443:127.0.0.1:443",
+                       self.url + "/healthz"]
             env = None
         else:
-            command, env = self.compose_command("exec", "-T", "api", *CURL,
+            command, env = self.compose_command("exec", "-T", "api", *CURL, "--fail",
                                                 "http://127.0.0.1:8080/healthz")
         response = subprocess.run(command, env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True)
@@ -191,12 +192,19 @@ class Deployment:
         action = "login" if users_exist else "register"
         email = input("Admin email: ").strip()
         password = getpass.getpass("Admin password: ")
-        response = self.compose(
-            "exec", "-T", "api", *CURL, "-H", "Content-Type: application/json",
-            "--data-binary", "@-", f"http://127.0.0.1:8080/api/auth/{action}",
-            input=json.dumps({"email": email, "password": password}),
-            stdout=subprocess.PIPE, text=True,
-        )
+        try:
+            response = self.compose(
+                "exec", "-T", "api", *CURL, "--fail-with-body",
+                "-H", "Content-Type: application/json", "--data-binary", "@-",
+                f"http://127.0.0.1:8080/api/auth/{action}",
+                input=json.dumps({"email": email, "password": password}),
+                capture_output=True, text=True,
+            )
+        except subprocess.CalledProcessError as error:
+            detail = error.stdout if error.returncode == 22 else error.stderr
+            if detail and detail.strip():
+                raise DeploymentError(f"Admin setup failed. {detail.strip()}") from None
+            raise
         if not any(role["name"] == "admin" for role in json.loads(response.stdout)["user"]["roles"]):
             raise DeploymentError("Enter the credentials for the existing administrator.")
 
