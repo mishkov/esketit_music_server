@@ -1,0 +1,46 @@
+services:
+  api:
+    image: ${ESKETIT_IMAGE:?Run deploy/compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 45s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - ${ESKETIT_COMPOSE_DIR:?Run deploy/compose.sh}/server.env
+    environment:
+      TRACKS_DB_PATH: /data/tracks_db.sqlite
+      SONGS_DIR: /data/songs
+      ALBUM_COVERS_DIR: /data/album_covers
+      AUTHOR_PHOTOS_DIR: /data/author_photos
+      MCP_PUBLIC_URL: ${ESKETIT_PUBLIC_URL:?Run deploy/compose.sh}
+    volumes:
+      - api_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - type: bind
+        source: ${ESKETIT_COMPOSE_DIR:?Run deploy/compose.sh}/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  api_data:
+  caddy_data:
+  caddy_config:

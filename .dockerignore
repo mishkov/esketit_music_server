@@ -1,0 +1,9 @@
+*
+!*.go
+!go.mod
+!go.sum
+!openapi.yaml
+!build_server.sh
+!deploy/
+!deploy/docker/
+!deploy/docker/database.sh
