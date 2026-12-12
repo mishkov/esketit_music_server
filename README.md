@@ -16,7 +16,9 @@ sudo ./deploy/compose.sh install music.example.com
 ```
 
 Enter the admin email and a unique password of at least eight characters when
-prompted. The installer creates the account before starting the public proxy.
+prompted. Enter an email for the public privacy contact or leave it blank to
+use the admin email you just entered. Then read and accept the server's
+privacy policy. The installer creates the account before starting the public proxy.
 It prints the HTTPS address when the certificate and API pass verification.
 Use that address in the Esketit Music app. From another machine, verify
 reachability with `curl -fsS https://music.example.com/healthz`.
@@ -46,6 +48,25 @@ optional server settings from [`.env.example`](.env.example), edit
 
 [Manual systemd setup, updates and recovery](deploy/MANUAL-SETUP.md) ·
 [Catalog MCP setup](MCP.md)
+
+## Server privacy policy
+
+The public page at `/privacy-policy` always shows the effective policy. Migration
+installs [the bundled Markdown template](privacy-policy-template.md) as the
+first active version for both new and existing databases. First-time setup
+saves the chosen public contact on that version. Existing databases migrate
+with an empty contact for the initial version.
+Publish a policy that reflects your server's operator, configured integrations,
+and data retention. The built-in admin role can list, read, download, and
+schedule versions through the [privacy policy API](openapi.yaml). Every new
+version requires a public contact email and takes effect at midnight UTC on
+its selected date. Drafts are held by the console.
+
+Deploy compatible clients with the server. Guests send their accepted version
+in `X-Privacy-Policy-Version`. Signed-in listeners record acceptance with
+`POST /api/privacy-policy/acceptance`. Ordinary API calls return HTTP 428 while
+acceptance is pending. Login, token refresh, and account deletion remain
+available during that time.
 
 ## Container releases
 

@@ -153,6 +153,7 @@ type domainRepositories struct {
 	submissions CatalogSubmissionRepository
 	mcp         MCPRepository
 	deletions   *sqliteRepositories
+	privacy     *sqliteRepositories
 }
 
 // unitOfWork keeps *sql.Tx inside the SQLite adapter. Callers receive only
@@ -949,5 +950,6 @@ func newDomainRepositories(q sqlExecutor) domainRepositories {
 		submissions: base,
 		mcp:         base,
 		deletions:   base,
+		privacy:     base,
 	}
 }

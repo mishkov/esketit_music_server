@@ -7,6 +7,17 @@ info:
     user playlists, authenticating users with access and refresh tokens, and
     managing role-based permissions, and submitting catalog content for human review.
 
+    Check GET /api/privacy-policy before using the server, at app startup, and
+    every 24 hours. Signed-in listeners accept the active version through
+    POST /api/privacy-policy/acceptance. Guests send the locally accepted version
+    in X-Privacy-Policy-Version on each app request, including media requests.
+    Registration also requires that header and records acceptance for the new account.
+    App requests awaiting acceptance receive HTTP 428 with code
+    privacy_policy_acceptance_required and policyVersion. After acceptance, the
+    client can replay its queued requests. Policy endpoints, account deletion,
+    session login, refresh and logout, health checks, API documentation, and
+    the separate MCP and agent-internal interfaces are exempt from the gate.
+
 servers:
   - url: http://localhost:8080
     description: Local development server
@@ -14,6 +25,7 @@ servers:
 tags:
   - name: Health
   - name: Auth
+  - name: Privacy Policy
   - name: Songs
   - name: Album Covers
   - name: Albums
@@ -63,10 +75,240 @@ paths:
               example:
                 status: ok
 
+  /api/privacy-policy:
+    get:
+      tags: [Privacy Policy]
+      summary: Read the active server policy and acceptance status
+      description: |
+        Without a bearer token, compare version with the locally accepted guest
+        version. With a bearer token, acceptedAt is null until this account has
+        accepted the active version. A scheduled version becomes active at its
+        effectiveAt. Resolve publicUrl against this server's origin.
+      security:
+        - {}
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The active policy with Markdown content
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PrivacyPolicy'
+                  - type: object
+                    required: [acceptedAt]
+                    properties:
+                      acceptedAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: No active privacy policy is available
+
+  /api/privacy-policy/acceptance:
+    post:
+      tags: [Privacy Policy]
+      summary: Accept the active policy for the signed-in account
+      description: Repeated acceptance of the active version keeps the original acceptance timestamp.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version:
+                  type: integer
+                  format: int64
+                  minimum: 1
+      responses:
+        '204':
+          description: Acceptance recorded
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The submitted version is no longer active or is scheduled for the future
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyPolicyVersionError'
+        '503':
+          description: No active privacy policy is available
+
+  /api/privacy-policies:
+    get:
+      tags: [Privacy Policy]
+      summary: List submitted privacy policies, newest first
+      description: |
+        Requires privacy_policy.manage. The list includes active, previous, and
+        scheduled versions. Fetch the newest version's Markdown to initialize a local draft.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Submitted policy versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrivacyPolicyVersion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Privacy Policy]
+      summary: Publish an immutable policy version for a future date
+      description: |
+        Requires privacy_policy.manage. effectiveDate must be tomorrow or later
+        in UTC and strictly later than the date of the last submitted version.
+        The new policy takes effect at midnight UTC on that date.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [markdown, effectiveDate, contactEmail]
+              properties:
+                markdown:
+                  type: string
+                  minLength: 1
+                effectiveDate:
+                  type: string
+                  format: date
+                contactEmail:
+                  type: string
+                  format: email
+      responses:
+        '201':
+          description: Policy scheduled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Effective date must be later than the last submitted policy
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/PlainError'
+        '413':
+          description: Request body exceeds 1 MiB
+
+  /api/privacy-policies/{version}:
+    parameters:
+      - $ref: '#/components/parameters/PrivacyPolicyVersion'
+    get:
+      tags: [Privacy Policy]
+      summary: Read a submitted Markdown policy
+      description: Requires privacy_policy.manage.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Policy Markdown, effective date, and public link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/privacy-policies/{version}/download:
+    parameters:
+      - $ref: '#/components/parameters/PrivacyPolicyVersion'
+    get:
+      tags: [Privacy Policy]
+      summary: Download a submitted policy as Markdown
+      description: Requires privacy_policy.manage.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Markdown attachment
+          content:
+            text/markdown:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /privacy-policy:
+    get:
+      tags: [Privacy Policy]
+      summary: View the currently effective policy as a public webpage
+      security: []
+      responses:
+        '200':
+          description: Rendered policy
+          content:
+            text/html:
+              schema:
+                type: string
+        '503':
+          description: No active privacy policy is available
+
+  /privacy-policy/{version}:
+    parameters:
+      - $ref: '#/components/parameters/PrivacyPolicyVersion'
+    get:
+      tags: [Privacy Policy]
+      summary: View a specific policy version as a public webpage
+      security: []
+      responses:
+        '200':
+          description: Rendered policy
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/auth/register:
     post:
       tags: [Auth]
       summary: Register a new user
+      parameters:
+        - name: X-Privacy-Policy-Version
+          in: header
+          required: true
+          description: Active version the new account agrees to at registration.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
       requestBody:
         required: true
         content:
@@ -83,11 +325,13 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
-          description: Email already exists
+          description: Account email already exists or the initial policy contact can no longer be set during registration
           content:
             text/plain:
               schema:
                 $ref: '#/components/schemas/PlainError'
+        '428':
+          $ref: '#/components/responses/PrivacyPolicyAcceptanceRequired'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -3732,6 +3976,14 @@ components:
       bearerFormat: JWT
 
   parameters:
+    PrivacyPolicyVersion:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     ResourceId:
       name: id
       in: path
@@ -3762,6 +4014,12 @@ components:
         type: string
 
   responses:
+    PrivacyPolicyAcceptanceRequired:
+      description: The active server policy must be accepted before retrying
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PrivacyPolicyVersionError'
     AccountDeletionComplete:
       description: Account deletion is complete
       content:
@@ -3842,6 +4100,49 @@ components:
             $ref: '#/components/schemas/PlainError'
 
   schemas:
+    PrivacyPolicyVersion:
+      type: object
+      required: [version, effectiveAt, publishedAt, publicUrl]
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        effectiveAt:
+          type: string
+          format: date-time
+          description: UTC timestamp at which this version takes effect.
+        publishedAt:
+          type: string
+          format: date-time
+        publicUrl:
+          type: string
+          description: Version-specific public page path, relative to this server's origin.
+        contactEmail:
+          type: string
+          format: email
+          description: Public address for privacy questions. The initial policy may omit it before setup or after an upgrade.
+    PrivacyPolicy:
+      allOf:
+        - $ref: '#/components/schemas/PrivacyPolicyVersion'
+        - type: object
+          required: [markdown]
+          properties:
+            markdown:
+              type: string
+    PrivacyPolicyVersionError:
+      type: object
+      required: [code, message, policyVersion]
+      properties:
+        code:
+          type: string
+          enum: [privacy_policy_acceptance_required, privacy_policy_version_changed]
+        message:
+          type: string
+        policyVersion:
+          type: integer
+          format: int64
+          minimum: 1
     AccountDeletionReceipt:
       type: object
       required: [receipt]
@@ -5574,6 +5875,10 @@ components:
         password:
           type: string
           minLength: 8
+        privacyPolicyContactEmail:
+          type: string
+          format: email
+          description: Public contact for the initial server policy. First admin registration may set it once.
       required: [email, password]
 
     LoginRequest:

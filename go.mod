@@ -8,6 +8,7 @@ require (
 	github.com/gotd/td v0.141.0
 	github.com/kkdai/youtube/v2 v2.10.6
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/yuin/goldmark v1.8.7
 	modernc.org/sqlite v1.53.0
 )
 

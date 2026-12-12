@@ -326,8 +326,9 @@ type refreshSession struct {
 }
 
 type registerRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email                     string `json:"email"`
+	Password                  string `json:"password"`
+	PrivacyPolicyContactEmail string `json:"privacyPolicyContactEmail"`
 }
 
 type loginRequest struct {
@@ -735,6 +736,13 @@ func run() (runErr error) {
 	mux := http.NewServeMux()
 	deletion := accountDeletionService{store: store, agent: agent, coversDirectory: albumCoversDir, photosDirectory: authorPhotosDir}
 	deletion.registerRoutes(mux, auth)
+	privacy := privacyPolicyHTTP{
+		store: store, repository: newDomainRepositories(store.db).privacy, auth: auth,
+	}
+	if _, _, err := privacy.repository.activePrivacyPolicy(context.Background(), 0, time.Now()); err != nil {
+		return fmt.Errorf("verify server has an active privacy policy: %w", err)
+	}
+	privacy.registerRoutes(mux)
 	mux.Handle("GET /api/agent/capabilities", requireAuth(auth, store, http.HandlerFunc(agent.capabilities)))
 	mux.Handle("/api/agent/", requirePermission(auth, store, permissionAgentUse, http.HandlerFunc(agent.serve)))
 	mux.HandleFunc("GET /api/agent-internal/users/{userId}", agent.internalAccess)
@@ -852,7 +860,7 @@ func run() (runErr error) {
 	log.Printf("http logging mode %s log_bodies=%t", logMode, logBodies)
 	log.Printf("swagger docs available at http://localhost%s/api/docs", addr)
 	log.Printf("redoc available at http://localhost%s/api/redoc", addr)
-	handler := buildHTTPHandler(mux, logMode, sentryEnabled, logBodies)
+	handler := buildHTTPHandler(privacy.protect(mux), logMode, sentryEnabled, logBodies)
 	shutdownContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	go runAuthorPopularityScheduler(shutdownContext, store, authorPopularityLocation)
@@ -1049,7 +1057,7 @@ func withCORS(next http.Handler) http.Handler {
 			headers.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			headers.Set(
 				"Access-Control-Allow-Headers",
-				"Authorization, Content-Type, X-Review-Lease, Idempotency-Key, MCP-Protocol-Version, Mcp-Session-Id",
+				"Authorization, Content-Type, X-Review-Lease, Idempotency-Key, MCP-Protocol-Version, Mcp-Session-Id, "+privacyPolicyVersionHeader,
 			)
 		}
 
@@ -4229,7 +4237,7 @@ func autoplayNextHandler(store *trackStore) http.HandlerFunc {
 
 func analyticsEventsHandler(store *trackStore, auth *authManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		userID, err := analyticsUserIDFromRequest(r, auth, store)
+		userID, err := userIDFromOptionalAuthorization(r, auth, store)
 		if err != nil {
 			if errors.Is(err, errAuthenticationStorage) {
 				writeSentryInternalError(w, r, err, "failed to authenticate analytics user", "database", "analytics.authenticate_user")
@@ -4435,6 +4443,10 @@ func deleteAuthorHandler(store *trackStore) http.HandlerFunc {
 
 func registerHandler(store *trackStore, auth *authManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		version, ok := readPrivacyPolicyVersionHeader(w, r)
+		if !ok {
+			return
+		}
 		req, err := decodeRegisterRequest(r)
 		if err != nil {
 			writeRequestDecodeError(w, err)
@@ -4447,9 +4459,18 @@ func registerHandler(store *trackStore, auth *authManager) http.HandlerFunc {
 			return
 		}
 
-		u, err := store.createUser(req.Email, passwordHash)
+		u, err := store.registerUser(r.Context(), req.Email, passwordHash, version, req.PrivacyPolicyContactEmail)
 		if err != nil {
-			if errors.Is(err, errEmailAlreadyExists) {
+			var mismatch privacyPolicyVersionMismatch
+			if errors.As(err, &mismatch) {
+				writePrivacyPolicyMismatch(w, mismatch.activeVersion, false)
+				return
+			}
+			if errors.Is(err, errNoActivePrivacyPolicy) {
+				writePrivacyPolicyError(w, r, err)
+				return
+			}
+			if errors.Is(err, errEmailAlreadyExists) || errors.Is(err, errInitialPrivacyContactUnavailable) {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
@@ -4930,6 +4951,10 @@ func decodeRegisterRequest(r *http.Request) (registerRequest, error) {
 	if err := validateCredentials(req.Email, req.Password); err != nil {
 		return registerRequest{}, err
 	}
+	req.PrivacyPolicyContactEmail = strings.TrimSpace(req.PrivacyPolicyContactEmail)
+	if req.PrivacyPolicyContactEmail != "" && !validPrivacyContactEmail(req.PrivacyPolicyContactEmail) {
+		return registerRequest{}, errors.New("privacyPolicyContactEmail must be a valid email address")
+	}
 	return req, nil
 }
 
@@ -5209,7 +5234,7 @@ func validateNonNegativeOptionalInt(value *int, field string) error {
 	return nil
 }
 
-func analyticsUserIDFromRequest(r *http.Request, auth *authManager, store *trackStore) (*int64, error) {
+func userIDFromOptionalAuthorization(r *http.Request, auth *authManager, store *trackStore) (*int64, error) {
 	if auth == nil {
 		return nil, nil
 	}

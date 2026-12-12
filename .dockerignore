@@ -3,6 +3,7 @@
 !go.mod
 !go.sum
 !openapi.yaml
+!privacy-policy-template.md
 !build_server.sh
 !deploy/
 !deploy/docker/

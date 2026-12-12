@@ -47,8 +47,10 @@ api_container=$("${compose[@]}" ps -q api)
 docker inspect --format '{{json .HostConfig.PortBindings}}' "$api_container" \
   | jq -e '(. // {}) | length == 0'
 
-printf '%s' '{"email":"admin@example.com","password":"testing-password"}' \
+privacy_version=$("${compose[@]}" exec -T api curl -fsS http://127.0.0.1:8080/api/privacy-policy | jq -er '.version')
+printf '%s' '{"email":"admin@example.com","password":"testing-password","privacyPolicyContactEmail":"privacy@example.com"}' \
   | "${compose[@]}" exec -T api curl -fsS -H 'Content-Type: application/json' \
+      -H "X-Privacy-Policy-Version: $privacy_version" \
       --data-binary @- http://127.0.0.1:8080/api/auth/register \
   | jq -e 'any(.user.roles[]; .name == "admin")'
 
@@ -69,5 +71,9 @@ https=(curl --noproxy '*' --cacert "$test_dir/root.crt" --max-time 5
        --resolve music.example.com:18443:127.0.0.1)
 health=$("${https[@]}" -fsS --retry 10 --retry-all-errors --retry-delay 1 "$ESKETIT_PUBLIC_URL/healthz")
 test "$health" = '{"status":"ok"}'
+"${https[@]}" -fsS "$ESKETIT_PUBLIC_URL/privacy-policy" | grep -q 'href="mailto:privacy@example.com"'
+code=$("${https[@]}" -sS -o /dev/null -w '%{http_code}' "$ESKETIT_PUBLIC_URL/api/tracks")
+test "$code" = 428
+"${https[@]}" -fsS -H "X-Privacy-Policy-Version: $privacy_version" "$ESKETIT_PUBLIC_URL/api/tracks" | jq -e 'type == "object"'
 code=$("${https[@]}" -sS -o /dev/null -w '%{http_code}' "$ESKETIT_PUBLIC_URL/api/agent-internal/users/1")
 test "$code" = 404

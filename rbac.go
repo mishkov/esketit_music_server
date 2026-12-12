@@ -40,6 +40,7 @@ const (
 	permissionTelegramManage           = "integrations.telegram.manage"
 	permissionYouTubeManage            = "integrations.youtube.manage"
 	permissionAccessControlManage      = "access_control.manage"
+	permissionPrivacyPolicyManage      = "privacy_policy.manage"
 	permissionCatalogSubmissionsRead   = "catalog_submissions.read_own"
 	permissionCatalogSubmissionsUpdate = "catalog_submissions.update_own"
 	permissionCatalogSubmissionsCancel = "catalog_submissions.cancel_own"
@@ -169,6 +170,7 @@ func definedPermissions() []permissionDefinition {
 		{permissionTelegramManage, "Manage Telegram authorization and imports"},
 		{permissionYouTubeManage, "Manage YouTube imports and cookies"},
 		{permissionAccessControlManage, "Manage users, roles, and permissions"},
+		{permissionPrivacyPolicyManage, "View and publish server privacy policy versions"},
 		{permissionCatalogSubmissionsRead, "Read personal catalog submissions and feedback"},
 		{permissionCatalogSubmissionsUpdate, "Update and resubmit personal catalog submissions"},
 		{permissionCatalogSubmissionsCancel, "Cancel personal catalog submissions"},

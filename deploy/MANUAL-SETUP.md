@@ -177,7 +177,9 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 Wait for `{"status":"ok"}`. The first account in an empty database automatically
 gets the `admin` role. Create your account over loopback before enabling the
-public proxy, using a unique password of at least eight characters.
+public proxy, using a unique password of at least eight characters. The command
+asks for a public privacy contact, defaults to the admin email you enter, and
+displays the policy for acceptance.
 
 ```bash
 (
@@ -185,9 +187,19 @@ public proxy, using a unique password of at least eight characters.
   read -r -p 'Admin email: ' admin_email
   read -r -s -p 'Admin password: ' admin_password
   printf '\n'
+  read -r -p "Privacy policy contact email (leave empty to use ${admin_email}): " privacy_contact_email
+  privacy_contact_email=${privacy_contact_email:-$admin_email}
+  privacy=$(curl -fsS http://127.0.0.1:8080/api/privacy-policy)
+  jq -r '.markdown' <<< "$privacy"
+  printf 'Public privacy contact will be %s.\n' "$privacy_contact_email"
+  read -r -p "Type 'agree' to accept the privacy policy: " agreement
+  test "$agreement" = agree
+  privacy_version=$(jq -er '.version' <<< "$privacy")
   printf '%s' "$admin_password" \
-    | jq -Rs --arg email "$admin_email" '{email: $email, password: .}' \
+    | jq -Rs --arg email "$admin_email" --arg contact "$privacy_contact_email" \
+        '{email: $email, password: ., privacyPolicyContactEmail: $contact}' \
     | curl -fsS http://127.0.0.1:8080/api/auth/register \
+        -H "X-Privacy-Policy-Version: $privacy_version" \
         -H 'Content-Type: application/json' --data-binary @- \
     | jq -e '.user | select(any(.roles[]; .name == "admin")) | {id, email, roles: [.roles[].name]}'
 )
@@ -242,14 +254,14 @@ Run these checks from your own machine, outside the VPS.
 ```bash
 curl -fsS --max-time 15 https://music.example.com/healthz
 curl -sSI --max-time 15 http://music.example.com/healthz
-curl -fsS --max-time 15 https://music.example.com/api/tracks
+curl -fsS --max-time 15 https://music.example.com/privacy-policy
 # This connection should fail.
 curl --connect-timeout 5 --max-time 10 http://music.example.com:8080/healthz
 ```
 
 The HTTPS health check returns `{"status":"ok"}` with certificate verification
 enabled. The HTTP response should redirect to the same path on HTTPS. The
-tracks endpoint returns the catalog, which starts empty.
+privacy policy endpoint returns the public policy webpage.
 
 Use `https://music.example.com` as the server address in the Esketit Music app.
 For clients that take an API base URL, use `https://music.example.com/api/`.
@@ -343,11 +355,11 @@ sudo apt install -y sqlite3
 ```
 
 Save the previous release and backup paths printed by the command. From your
-own machine, check that HTTPS still works and that the catalog is available.
+own machine, check that HTTPS still works and that the policy is available.
 
 ```bash
 curl -fsS --max-time 15 https://music.example.com/healthz
-curl -fsS --max-time 15 https://music.example.com/api/tracks
+curl -fsS --max-time 15 https://music.example.com/privacy-policy
 ```
 
 The health endpoint should return `{"status":"ok"}`. If it fails, check the
