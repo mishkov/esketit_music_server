@@ -297,6 +297,7 @@ func (repository *sqliteRepositories) eraseAccountProfile(ctx context.Context, u
 		`DELETE FROM refresh_sessions WHERE user_id = ?`,
 		`DELETE FROM playlists WHERE user_id = ?`,
 		`DELETE FROM analytics_events WHERE user_id = ?`,
+		`DELETE FROM privacy_policy_acceptances WHERE user_id = ?`,
 		`DELETE FROM user_roles WHERE user_id = ?`,
 		`UPDATE user_roles SET assigned_by_user_id = NULL WHERE assigned_by_user_id = ?`,
 		`DELETE FROM access_control_audit_events WHERE actor_user_id = ?1 OR target_user_id = ?1`,

@@ -193,11 +193,37 @@ class Deployment:
         email = input("Admin email: ").strip()
         password = getpass.getpass("Admin password: ")
         try:
+            credentials = {"email": email, "password": password}
+            privacy_headers = []
+            if action == "register":
+                policy = self.compose(
+                    "exec", "-T", "api", *CURL, "--write-out", "\n%{http_code}",
+                    "http://127.0.0.1:8080/api/privacy-policy", capture_output=True, text=True,
+                ).stdout
+                document, _, code = policy.rpartition("\n")
+                if code == "200":
+                    try:
+                        document = json.loads(document)
+                        version = document["version"]
+                        markdown = document["markdown"]
+                    except (ValueError, KeyError, TypeError):
+                        raise DeploymentError("The server returned an invalid privacy policy.") from None
+                    contact_email = input(
+                        f"Privacy policy contact email (leave empty to use {email}): "
+                    ).strip() or email
+                    print(markdown)
+                    print(f"Public privacy contact will be {contact_email}.")
+                    if input("Type 'agree' to accept this server's privacy policy: ").strip().lower() != "agree":
+                        raise DeploymentError("Accept the privacy policy to create the administrator.")
+                    credentials["privacyPolicyContactEmail"] = contact_email
+                    privacy_headers = ["-H", f"X-Privacy-Policy-Version: {version}"]
+                elif code != "404":  # Images published before server privacy policies.
+                    raise DeploymentError(f"Unable to read the server's privacy policy (HTTP {code}).")
             response = self.compose(
                 "exec", "-T", "api", *CURL, "--fail-with-body",
-                "-H", "Content-Type: application/json", "--data-binary", "@-",
+                "-H", "Content-Type: application/json", *privacy_headers, "--data-binary", "@-",
                 f"http://127.0.0.1:8080/api/auth/{action}",
-                input=json.dumps({"email": email, "password": password}),
+                input=json.dumps(credentials),
                 capture_output=True, text=True,
             )
         except subprocess.CalledProcessError as error:

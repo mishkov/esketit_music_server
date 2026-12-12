@@ -5,7 +5,7 @@ ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY *.go openapi.yaml build_server.sh ./
+COPY *.go openapi.yaml privacy-policy-template.md build_server.sh ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/tmp/go-build-cache \
     mkdir -p /out && TARGET_OS="$TARGETOS" TARGET_ARCH="$TARGETARCH" \
     OUTPUT_PATH=/out/esketit_music_server ./build_server.sh

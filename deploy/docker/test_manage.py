@@ -109,17 +109,37 @@ class DeploymentTests(unittest.TestCase):
         self.deployment.save()
         self.deployment.compose.side_effect = [
             subprocess.CompletedProcess(["sqlite3"], 0, stdout="0\n"),
+            subprocess.CompletedProcess(["curl"], 0, stdout='{"version":1,"markdown":"# Privacy policy"}\n200'),
             subprocess.CalledProcessError(22, ["curl"],
                                           output="password must be at least 8 characters\n"),
         ]
         with (patch("manage.sys.stdin.isatty", return_value=True),
-              patch("builtins.input", return_value="admin@example.com"),
+              patch("builtins.input", side_effect=["admin@example.com", "", "agree"]),
+              patch("builtins.print"),
               patch("manage.getpass.getpass", return_value="short"),
               self.assertRaisesRegex(DeploymentError, "password must be at least 8 characters")):
             self.deployment.install("music.example.com", "latest", False)
         self.assertIn("--fail-with-body", self.deployment.compose.call_args.args)
-        self.assertEqual(self.deployment.compose.call_count, 2)
+        self.assertIn("X-Privacy-Policy-Version: 1", self.deployment.compose.call_args.args)
+        self.assertEqual(self.deployment.compose.call_count, 3)
         self.assertFalse(json.loads(self.deployment.state_path.read_text())["admin_ready"])
+
+    def test_first_admin_can_default_or_override_public_privacy_contact(self):
+        for entered, expected in (("", "admin@example.com"),
+                                  ("privacy@example.com", "privacy@example.com")):
+            with self.subTest(entered=entered):
+                self.deployment.compose.side_effect = [
+                    subprocess.CompletedProcess(["sqlite3"], 0, stdout="0\n"),
+                    subprocess.CompletedProcess(["curl"], 0, stdout='{"version":1,"markdown":"# Privacy policy"}\n200'),
+                    subprocess.CompletedProcess(["curl"], 0, stdout='{"user":{"roles":[{"name":"admin"}]}}'),
+                ]
+                with (patch("manage.sys.stdin.isatty", return_value=True),
+                      patch("builtins.input", side_effect=["admin@example.com", entered, "agree"]) as read,
+                      patch("manage.getpass.getpass", return_value="testing-password")):
+                    self.deployment.configure_admin()
+                self.assertIn("leave empty to use admin@example.com", read.call_args_list[1].args[0])
+                request = json.loads(self.deployment.compose.call_args.kwargs["input"])
+                self.assertEqual(request["privacyPolicyContactEmail"], expected)
 
     def test_failed_https_probe_returns_unhealthy_status(self):
         with patch.object(self.deployment, "probe", side_effect=[True, False]):
