@@ -263,6 +263,7 @@ func (s *trackStore) getAlbumTracks(id, userID int64) ([]trackResponse, bool, er
 		addTracksToState(state, tracks)
 		addPlaylistsToState(state, preferences)
 		items, _ = state.getAlbumTracks(id, userID)
+		s.addListTrackGenres(ctx, repositories.genres, items)
 		return nil
 	})
 	if err != nil {
@@ -627,6 +628,7 @@ func (s *trackStore) readPlaylistTracks(operation string, userID, page, pageSize
 		for _, item := range pageItems {
 			responses = append(responses, state.buildPlaylistTrackResponseLocked(item, favoriteIDs, dislikedIDs))
 		}
+		s.addListTrackGenres(ctx, repositories.genres, responses)
 		result = paginatedTracks{
 			Items: responses, Page: normalizedPage, PageSize: normalizedPageSize,
 			TotalItems: len(visibleItems), TotalPages: totalPages,
@@ -671,6 +673,9 @@ func (s *trackStore) nextAutoplayTracks(userID int64, req autoplayNextRequest) (
 	err := s.withinReadState(stateCatalog|stateUsers|statePlaylists, func(state *domainState) error {
 		var err error
 		result, err = state.nextAutoplayTracks(userID, req)
+		if err == nil {
+			s.addListTrackGenres(state.ctx, state.repositories.genres, result.Tracks)
+		}
 		return err
 	})
 	return result, err
@@ -753,6 +758,7 @@ func (s *trackStore) search(userID int64, filter searchListFilter) (paginatedSea
 		favoriteIDs := state.favoriteTrackSetLocked(userID)
 		dislikedIDs := state.dislikedTrackSetLocked(userID)
 		items = make([]searchResultItem, 0, len(refs))
+		trackResults := make([]*trackResponse, 0, len(trackIDs))
 		for _, ref := range refs {
 			switch ref.Type {
 			case "author":
@@ -781,6 +787,7 @@ func (s *trackStore) search(userID int64, filter searchListFilter) (paginatedSea
 					}
 					copy.Authors = visibleAuthors
 					items = append(items, searchResultItem{Type: ref.Type, Track: &copy})
+					trackResults = append(trackResults, &copy)
 				}
 			case "playlist":
 				if item, ok := state.playlists[ref.ID]; ok {
@@ -799,6 +806,7 @@ func (s *trackStore) search(userID int64, filter searchListFilter) (paginatedSea
 				}
 			}
 		}
+		s.addTrackGenres(ctx, repositories.genres, false, trackResults...)
 		return nil
 	})
 	if err != nil {
@@ -967,36 +975,42 @@ func (s *trackStore) listTrackResponses(userID int64, filter trackListFilter) (p
 			return err
 		}
 		total = count
-		albumIDs := make([]int64, 0, len(tracks))
-		for _, item := range tracks {
-			albumIDs = append(albumIDs, item.AlbumID)
-		}
-		albums, err := repositories.reads.ListAlbumsByIDs(ctx, albumIDs)
-		if err != nil {
-			return err
-		}
-		preferences, err := repositories.reads.ListPreferencePlaylists(ctx, userID)
-		if err != nil {
-			return err
-		}
-		state := newDomainStateView(ctx, s, repositories)
-		addAlbumsToState(state, albums)
-		addPlaylistsToState(state, preferences)
-		favoriteIDs := state.favoriteTrackSetLocked(userID)
-		dislikedIDs := state.dislikedTrackSetLocked(userID)
-		responses = make([]trackResponse, 0, len(tracks))
-		for _, item := range tracks {
-			_, favorite := favoriteIDs[item.ID]
-			_, disliked := dislikedIDs[item.ID]
-			responses = append(responses, state.toTrackResponseLocked(item, favorite, disliked, true))
-		}
-		return nil
+		responses, err = s.buildTrackResponses(ctx, repositories, userID, tracks)
+		return err
 	})
 	if err != nil {
 		return paginatedTracks{}, fmt.Errorf("list track responses: %w", err)
 	}
 	page, pageSize, totalPages := paginationMetadata(filter.Page, filter.PageSize, total)
 	return paginatedTracks{Items: responses, Page: page, PageSize: pageSize, TotalItems: total, TotalPages: totalPages}, nil
+}
+
+func (s *trackStore) buildTrackResponses(ctx context.Context, repositories domainRepositories, userID int64, tracks []track) ([]trackResponse, error) {
+	albumIDs := make([]int64, 0, len(tracks))
+	for _, item := range tracks {
+		albumIDs = append(albumIDs, item.AlbumID)
+	}
+	albums, err := repositories.reads.ListAlbumsByIDs(ctx, albumIDs)
+	if err != nil {
+		return nil, err
+	}
+	preferences, err := repositories.reads.ListPreferencePlaylists(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	state := newDomainStateView(ctx, s, repositories)
+	addAlbumsToState(state, albums)
+	addPlaylistsToState(state, preferences)
+	favoriteIDs := state.favoriteTrackSetLocked(userID)
+	dislikedIDs := state.dislikedTrackSetLocked(userID)
+	responses := make([]trackResponse, 0, len(tracks))
+	for _, item := range tracks {
+		_, favorite := favoriteIDs[item.ID]
+		_, disliked := dislikedIDs[item.ID]
+		responses = append(responses, state.toTrackResponseLocked(item, favorite, disliked, true))
+	}
+	s.addListTrackGenres(ctx, repositories.genres, responses)
+	return responses, nil
 }
 
 func (s *trackStore) getTrackResponse(trackID, userID int64) (trackResponse, bool, error) {
@@ -1024,6 +1038,7 @@ func (s *trackStore) getTrackResponse(trackID, userID int64) (trackResponse, boo
 		_, favorite := state.favoriteTrackSetLocked(userID)[trackID]
 		_, disliked := state.dislikedTrackSetLocked(userID)[trackID]
 		response = state.toTrackResponseLocked(item, favorite, disliked, true)
+		s.addTrackGenres(ctx, repositories.genres, true, &response)
 		return nil
 	})
 	if err != nil {
@@ -1081,6 +1096,7 @@ func (s *trackStore) toTrackResponse(t track, isFavorite, isDisliked, isAvailabl
 			addAlbumsToState(state, []album{albumItem})
 		}
 		response = state.toTrackResponseLocked(t, isFavorite, isDisliked, isAvailable)
+		s.addTrackGenres(ctx, repositories.genres, false, &response)
 		return nil
 	})
 	if err != nil {

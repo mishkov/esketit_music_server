@@ -21,6 +21,7 @@ FILES = Path(__file__).resolve().parent
 REPO = "ghcr.io/mishkov/esketit_music_server"
 DEFAULT_DIRECTORY = Path("/opt/esketit-compose")
 HEALTH_RESPONSE = '{"status":"ok"}'
+GENRE_NETWORK = "esketit-genre"
 SQLITE_HEADER = b"SQLite format 3\0"
 CURL = ("curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "3")
 
@@ -150,7 +151,10 @@ class Deployment:
                    ESKETIT_IMAGE=image or self.state["image"], ESKETIT_PUBLIC_URL=self.url)
         command = ["docker", "compose", "--project-name", self.project,
                    "--project-directory", self.directory, "--env-file", "/dev/null",
-                   "-f", FILES / "compose.yaml", *args]
+                   "-f", FILES / "compose.yaml"]
+        if self.state.get("genre_network"):
+            command.extend(("-f", FILES / "genre.compose.yaml"))
+        command.extend(args)
         return command, env
 
     def compose(self, *args, image=None, **options):
@@ -179,6 +183,11 @@ class Deployment:
             time.sleep(2)
 
     def start_api(self, image):
+        if self.state.get("genre_network"):
+            inspect = subprocess.run(["docker", "network", "inspect", GENRE_NETWORK],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if inspect.returncode != 0:
+                run(["docker", "network", "create", "--internal", GENRE_NETWORK])
         self.compose("up", "-d", "--no-deps", "api", image=image)
         self.wait()
 
@@ -234,7 +243,7 @@ class Deployment:
         if not any(role["name"] == "admin" for role in json.loads(response.stdout)["user"]["roles"]):
             raise DeploymentError("Enter the credentials for the existing administrator.")
 
-    def install(self, address, version, build):
+    def install(self, address, version, build, genre_network=False):
         address = public_address(address)
         if self.state:
             if address != self.state["address"]:
@@ -250,6 +259,9 @@ class Deployment:
             atomic_write(self.directory / "Caddyfile", caddyfile(address))
             self.state = {"address": address, "image": image, "admin_ready": False,
                           "previous": None, "pending": None}
+            self.save()
+        if genre_network and not self.state.get("genre_network"):
+            self.state["genre_network"] = True
             self.save()
         ensure_image(self.state["image"])
         self.start_api(self.state["image"])
@@ -365,6 +377,8 @@ def parse_args():
     install.add_argument("address", help="Public hostname or IP address.")
     install.add_argument("--version", default="latest", help="Published release tag.")
     install.add_argument("--build", action="store_true", help="Build the image from this checkout.")
+    install.add_argument("--genre-network", action="store_true",
+                         help="Connect the API to the same-VPS genre detector network.")
     update = commands.add_parser("update", help="Back up SQLite and switch to a new release.")
     update.add_argument("version", nargs="?", default="latest", help="Published release tag.")
     update.add_argument("--build", action="store_true", help="Build the image from this checkout.")
@@ -394,7 +408,7 @@ def main():
         if deployment.state_path.exists():
             deployment.state = json.loads(deployment.state_path.read_text())
         if installing:
-            deployment.install(args.address, args.version, args.build)
+            deployment.install(args.address, args.version, args.build, args.genre_network)
         elif args.command == "status":
             return deployment.status()
         elif not deployment.state["admin_ready"]:

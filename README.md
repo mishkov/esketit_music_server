@@ -23,6 +23,8 @@ It prints the HTTPS address when the certificate and API pass verification.
 Use that address in the Esketit Music app. From another machine, verify
 reachability with `curl -fsS https://music.example.com/healthz`.
 
+For automatic genre detection, follow [Add-ons](#add-ons) after installation.
+
 The installer pulls a published image by default. To try the current checkout
 before an image is published, add `--build` to the install command.
 
@@ -48,6 +50,49 @@ optional server settings from [`.env.example`](.env.example), edit
 
 [Manual systemd setup, updates and recovery](deploy/MANUAL-SETUP.md) ·
 [Catalog MCP setup](MCP.md)
+
+## Add-ons
+
+### Automatic genre detection
+
+Install the standalone `detect-genre-service` on the VPS. Follow its README
+to provision the model files, private `esketit-genre` bridge, and shared
+token. From the detector checkout, start it with:
+
+```bash
+sudo docker compose up -d --build --wait --wait-timeout 180
+```
+
+In `/opt/esketit-compose/server.env`, set:
+
+```dotenv
+GENRE_SERVICE_URL=http://detect-genre-service:8080
+GENRE_SERVICE_TOKEN=<the detector's GENRE_SERVICE_TOKEN>
+```
+
+Rerun the main installer with the same public address to join the bridge
+and apply the settings. Subsequent Esketit updates and rollbacks retain the network.
+
+```bash
+sudo ./deploy/compose.sh install music.example.com --genre-network
+```
+
+For a detector on another host, set its private HTTPS origin and rerun install
+as usual. For a native same-host install, use a loopback address in the
+[systemd environment file](deploy/MANUAL-SETUP.md#optional-integrations).
+
+Esketit checks for new or outdated results at startup and once per hour in
+the background. Set `GENRE_SCAN_INTERVAL=30s` while debugging. Keep
+`GENRE_ANALYSIS_REVISION` stable and change it when you want to reanalyze the
+catalog with the same detector model. A change to the model version also
+triggers a backfill. Each scan handles a bounded batch of published tracks
+whose audio is stored locally.
+
+Playlists, uploads, playback, and Esketit's public health check continue while
+the detector is stopped. Pending tracks resume when the detector returns.
+Listener track responses show the five highest-scoring labels, and
+`GET /api/tracks/{id}` also reports the analysis status. Clear
+`GENRE_SERVICE_URL` to pause automatic analysis.
 
 ## Server privacy policy
 

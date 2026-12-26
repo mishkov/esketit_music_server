@@ -349,22 +349,24 @@ type authResponse struct {
 }
 
 type trackResponse struct {
-	ID                int64            `json:"id"`
-	Name              string           `json:"name"`
-	AuthorIDs         []int64          `json:"authorIds"`
-	Authors           []author         `json:"authors,omitempty"`
-	AlbumID           int64            `json:"albumId"`
-	TrackNumber       *int             `json:"trackNumber"`
-	CoverImagePath    string           `json:"coverImagePath,omitempty"`
-	AudioFilePath     string           `json:"audioFilePath"`
-	AdditionalInfo    []additionalInfo `json:"additionalInfo"`
-	SourceMetadata    []sourceMetadata `json:"sourceMetadata"`
-	CreatedAt         time.Time        `json:"createdAt"`
-	IsFavorite        bool             `json:"isFavorite"`
-	IsDisliked        bool             `json:"isDisliked"`
-	IsAvailable       bool             `json:"isAvailable"`
-	PublicationStatus string           `json:"publicationStatus"`
-	RequestedByUserID *int64           `json:"requestedByUserId,omitempty"`
+	ID                  int64            `json:"id"`
+	Name                string           `json:"name"`
+	AuthorIDs           []int64          `json:"authorIds"`
+	Authors             []author         `json:"authors,omitempty"`
+	AlbumID             int64            `json:"albumId"`
+	TrackNumber         *int             `json:"trackNumber"`
+	CoverImagePath      string           `json:"coverImagePath,omitempty"`
+	AudioFilePath       string           `json:"audioFilePath"`
+	AdditionalInfo      []additionalInfo `json:"additionalInfo"`
+	SourceMetadata      []sourceMetadata `json:"sourceMetadata"`
+	Genres              []trackGenre     `json:"genres"`
+	GenreAnalysisStatus string           `json:"genreAnalysisStatus,omitempty"`
+	CreatedAt           time.Time        `json:"createdAt"`
+	IsFavorite          bool             `json:"isFavorite"`
+	IsDisliked          bool             `json:"isDisliked"`
+	IsAvailable         bool             `json:"isAvailable"`
+	PublicationStatus   string           `json:"publicationStatus"`
+	RequestedByUserID   *int64           `json:"requestedByUserId,omitempty"`
 }
 
 type playlistResponse struct {
@@ -384,6 +386,7 @@ type playlistResponse struct {
 type trackStore struct {
 	deferSubmissionCleanup func(string) error // Set only on transaction-local MCP facades.
 	songsDir               string
+	genreAnalysisRevision  string
 	db                     *sql.DB
 	unitOfWork             unitOfWork
 	userRepository         UserRepository
@@ -688,6 +691,14 @@ func run() (runErr error) {
 		}
 	}()
 	store.songsDir = songsDir
+	genres, genreConfigErr := loadGenreAnalysis(store)
+	if genreConfigErr != nil {
+		log.Printf("genre analysis configuration: %s", safeOperationalError(genreConfigErr))
+		captureSentryError(context.Background(), genreConfigErr, "genre_analysis", "genre.configure")
+	}
+	if genres != nil {
+		store.genreAnalysisRevision = genres.revision
+	}
 	if err := store.cleanupCatalogSubmissionAudio(); err != nil {
 		return fmt.Errorf("clean catalog submission audio staging: %w", err)
 	}
@@ -784,6 +795,7 @@ func run() (runErr error) {
 	mux.HandleFunc("GET /api/tracks", listTracksHandler(store, auth))
 	mux.Handle("POST /api/tracks", requirePermission(auth, store, permissionTracksCreate, createTrackHandler(store)))
 	mux.Handle("GET /api/tracks/", getTrackByRouteHandler(store, auth))
+	mux.HandleFunc("GET /api/tracks/{id}/similar", similarTracksHandler(store, auth))
 	mux.Handle("POST /api/tracks/", postTrackByRouteHandler(store, auth, lyricsSearchService))
 	mux.Handle("PUT /api/tracks/", putTrackByRouteHandler(store, auth))
 	mux.Handle("DELETE /api/tracks/", deleteTrackByRouteHandler(store, auth))
@@ -864,6 +876,18 @@ func run() (runErr error) {
 	shutdownContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	go runAuthorPopularityScheduler(shutdownContext, store, authorPopularityLocation)
+	if genres != nil {
+		genreContext, stopGenres := context.WithCancel(shutdownContext)
+		genreDone := make(chan struct{})
+		go func() {
+			defer close(genreDone)
+			genres.run(genreContext)
+		}()
+		defer func() {
+			stopGenres()
+			<-genreDone
+		}()
+	}
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
@@ -5947,6 +5971,7 @@ func (s *domainState) buildPlaylistTrackResponseLocked(item playlistTrack, favor
 	}
 	return trackResponse{
 		ID:          item.TrackID,
+		Genres:      []trackGenre{},
 		IsFavorite:  false,
 		IsAvailable: false,
 	}
@@ -6309,6 +6334,7 @@ func toTrackResponse(t track, isFavorite, isAvailable bool) trackResponse {
 		AudioFilePath:     normalizeAudioFilePath(t.AudioFilePath),
 		AdditionalInfo:    normalizeAdditionalInfo(t.AdditionalInfo),
 		SourceMetadata:    normalizeSourceMetadata(t.SourceMetadata),
+		Genres:            []trackGenre{},
 		CreatedAt:         t.CreatedAt,
 		IsFavorite:        isFavorite,
 		IsDisliked:        false,

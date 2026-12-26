@@ -104,6 +104,21 @@ class DeploymentTests(unittest.TestCase):
                                        ("up", "-d", "--no-deps", "caddy")])
         self.assertTrue(json.loads(self.deployment.state_path.read_text())["admin_ready"])
 
+    def test_genre_network_is_opt_in_and_persists_for_later_commands(self):
+        command, _ = self.deployment.compose_command("ps")
+        self.assertNotIn("genre.compose.yaml", [Path(arg).name for arg in command])
+
+        self.deployment.install("music.example.com", "latest", False, genre_network=True)
+        saved = json.loads(self.deployment.state_path.read_text())
+        self.assertTrue(saved["genre_network"])
+
+        later = Deployment(self.deployment.directory)
+        later.state = saved
+        command, _ = later.compose_command("up", "-d", "api")
+        compose_files = [Path(command[index + 1]).name
+                         for index, value in enumerate(command) if value == "-f"]
+        self.assertEqual(compose_files, ["compose.yaml", "genre.compose.yaml"])
+
     def test_invalid_admin_credentials_report_validation_error_before_starting_proxy(self):
         self.deployment.state["admin_ready"] = False
         self.deployment.save()
