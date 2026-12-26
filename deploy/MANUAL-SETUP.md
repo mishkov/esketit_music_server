@@ -289,6 +289,12 @@ sudo journalctl -u caddy -n 60 --no-pager
   acting user.
 - For the AI worker, follow the [agent VPS runbook](../agent/VPS-SETUP.md) after the
   Go API is healthy.
+- For genre detection, run the detector independently with a private listener.
+  Set `GENRE_SERVICE_URL` and the matching `GENRE_SERVICE_TOKEN` in
+  `/etc/esketit_music_server/server.env`, then restart the main server.
+  Use the detector's loopback address for a native same-host install, or a
+  private HTTPS origin for a separate host. See [Add-ons](../README.md#add-ons)
+  for scheduling and backfill settings.
 
 ## Update an existing instance
 

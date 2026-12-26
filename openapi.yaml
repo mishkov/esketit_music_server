@@ -2184,6 +2184,7 @@ paths:
     get:
       tags: [Tracks]
       summary: Get track by ID
+      description: Includes the track's genre analysis status.
       parameters:
         - $ref: '#/components/parameters/ResourceId'
       responses:
@@ -2260,6 +2261,42 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/tracks/{id}/similar:
+    get:
+      tags: [Tracks]
+      summary: Get tracks with similar genres
+      description: |
+        Returns up to 30 published tracks ranked by cosine similarity of their
+        current genre scores. Each match uses the same detector model as the
+        source track. A visible source without genre scores returns an empty list.
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: Similar tracks in descending score order
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 30
+                items:
+                  allOf:
+                    - $ref: '#/components/schemas/Track'
+                    - type: object
+                      properties:
+                        similarityScore:
+                          type: number
+                          format: double
+                          minimum: 0
+                          maximum: 1
+                      required: [similarityScore]
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -5072,6 +5109,27 @@ components:
             Album cover path for the track's album when available.
         audioFilePath:
           type: string
+        genres:
+          type: array
+          maxItems: 5
+          description: The highest-scoring genre or style labels, ranked by score. Empty when a track has no genre result.
+          items:
+            type: object
+            properties:
+              label:
+                type: string
+                example: Hip Hop---Trap
+              score:
+                type: number
+                format: float
+                minimum: 0
+                maximum: 1
+                description: Raw model score for this label.
+            required: [label]
+        genreAnalysisStatus:
+          type: string
+          enum: [pending, ready, unavailable]
+          description: Present on track detail. Pending includes background retries, ready means scores are available for the current audio, and unavailable covers disabled analysis, unsupported audio, and rejected tracks.
         additionalInfo:
           type: array
           items:
@@ -5099,7 +5157,7 @@ components:
           format: int64
           minimum: 1
           nullable: true
-      required: [id, name, authorIds, albumId, trackNumber, audioFilePath, additionalInfo, sourceMetadata, createdAt, isFavorite, isDisliked, isAvailable, publicationStatus]
+      required: [id, name, authorIds, albumId, trackNumber, audioFilePath, genres, additionalInfo, sourceMetadata, createdAt, isFavorite, isDisliked, isAvailable, publicationStatus]
 
     UpsertTrackRequest:
       type: object

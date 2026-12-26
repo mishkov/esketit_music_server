@@ -1,0 +1,10 @@
+services:
+  api:
+    networks:
+      - default
+      - esketit-genre
+
+networks:
+  esketit-genre:
+    name: esketit-genre
+    external: true
