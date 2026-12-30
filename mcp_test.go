@@ -136,6 +136,18 @@ func TestMCPProtocolAndAuthorization(t *testing.T) {
 				t.Fatalf("album release setting missing from %s: %v", tool.Name, properties)
 			}
 		}
+		if tool.Name == "list_tracks_missing_lyrics" {
+			properties := tool.InputSchema["properties"].(map[string]any)
+			for _, name := range []string{"authorId", "albumId"} {
+				field, ok := properties[name].(map[string]any)
+				if !ok || field["type"] != "integer" || field["minimum"] != float64(1) {
+					t.Fatalf("invalid %s filter schema: %v", name, properties)
+				}
+			}
+			if !reflect.DeepEqual(tool.InputSchema["required"], []any{"lyricsStatus"}) {
+				t.Fatalf("unexpected required listing arguments: %v", tool.InputSchema["required"])
+			}
+		}
 	}
 	rec = invoke("tools/call", map[string]any{"name": "get_context", "arguments": map[string]any{}}, s.accessToken)
 	if !strings.Contains(rec.Body.String(), "configurationVersion") || !strings.Contains(rec.Body.String(), "workflowGuidance") {
@@ -766,6 +778,99 @@ func TestMCPMissingLyrics(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"lyricsStatus":"synced"}`, `{"lyricsStatus":"none","limit":101}`, `{"lyricsStatus":"none","afterTrackId":0}`} {
 		if _, err := svc.call(context.Background(), tool, json.RawMessage(raw), false); err == nil {
 			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestMCPMissingLyricsArtistAndAlbumFilters(t *testing.T) {
+	svc, _ := newMCPTestService(t)
+	a, b, artist := trackNumberFixture(t, svc.store)
+	guest, err := svc.store.createAuthor(upsertAuthorRequest{CurrentName: "Guest Artist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createTrack := func(name string, albumID int64, number int, authorIDs ...int64) int64 {
+		t.Helper()
+		item, err := svc.store.create(upsertTrackRequest{
+			Name: name, AlbumID: albumID, TrackNumber: number, AuthorIDs: authorIDs,
+			AudioFilePath: "/songs/" + name + ".mp3",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	collaboration := createTrack("Collaboration", a.ID, 4, artist.ID, guest.ID)
+	guestSoloA := createTrack("GuestA", a.ID, 5, guest.ID)
+	guestSoloB := createTrack("GuestB", b.ID, 5, guest.ID)
+	set := func(id int64, req *upsertLyricsRequest) {
+		t.Helper()
+		if _, _, err := svc.store.upsertLyrics(id, *req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(a.TrackIDs[1], &upsertLyricsRequest{Type: lyricsTypePlain, PlainText: lyricsTestString("Example")})
+	set(a.TrackIDs[2], syncedSubmissionLyrics())
+
+	const tool = "list_tracks_missing_lyrics"
+	assertPage := func(t *testing.T, args map[string]any, wantIDs []int64, total int, hasMore bool) map[string]any {
+		t.Helper()
+		page := callMCP(t, svc, tool, args)
+		gotIDs := []int64{}
+		for _, raw := range page["items"].([]any) {
+			gotIDs = append(gotIDs, mcpID(raw.(map[string]any), "trackId"))
+		}
+		if !reflect.DeepEqual(gotIDs, wantIDs) || mcpID(page, "totalItems") != int64(total) || page["hasMore"] != hasMore {
+			t.Fatalf("args=%v: got %v, want IDs %v, total %d, hasMore %v", args, page, wantIDs, total, hasMore)
+		}
+		if hasMore {
+			if mcpID(page, "nextAfterTrackId") != wantIDs[len(wantIDs)-1] {
+				t.Fatalf("incorrect cursor: %v", page)
+			}
+		} else if page["nextAfterTrackId"] != nil {
+			t.Fatalf("unexpected cursor: %v", page)
+		}
+		return page
+	}
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		ids  []int64
+	}{
+		{"artist across albums", map[string]any{"lyricsStatus": "not_synced", "authorId": artist.ID}, []int64{a.TrackIDs[0], a.TrackIDs[1], b.TrackIDs[0], collaboration}},
+		{"guest credit on collaboration", map[string]any{"lyricsStatus": "none", "authorId": guest.ID}, []int64{collaboration, guestSoloA, guestSoloB}},
+		{"album without artist filter", map[string]any{"lyricsStatus": "not_synced", "albumId": a.ID}, []int64{a.TrackIDs[0], a.TrackIDs[1], collaboration, guestSoloA}},
+		{"both filters", map[string]any{"lyricsStatus": "not_synced", "authorId": artist.ID, "albumId": a.ID}, []int64{a.TrackIDs[0], a.TrackIDs[1], collaboration}},
+		{"both filters and plain status", map[string]any{"lyricsStatus": "plain", "authorId": artist.ID, "albumId": a.ID}, []int64{a.TrackIDs[1]}},
+		{"both filters and none status", map[string]any{"lyricsStatus": "none", "authorId": artist.ID, "albumId": a.ID}, []int64{a.TrackIDs[0], collaboration}},
+		{"no matching lyrics status", map[string]any{"lyricsStatus": "plain", "authorId": guest.ID, "albumId": a.ID}, []int64{}},
+		{"unknown artist", map[string]any{"lyricsStatus": "not_synced", "authorId": guest.ID + 1000}, []int64{}},
+		{"unknown album", map[string]any{"lyricsStatus": "not_synced", "albumId": b.ID + 1000}, []int64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertPage(t, tc.args, tc.ids, len(tc.ids), false)
+		})
+	}
+
+	args := map[string]any{"lyricsStatus": "not_synced", "authorId": artist.ID, "albumId": a.ID, "limit": 2}
+	first := assertPage(t, args, []int64{a.TrackIDs[0], a.TrackIDs[1]}, 3, true)
+	args["afterTrackId"] = first["nextAfterTrackId"]
+	assertPage(t, args, []int64{collaboration}, 3, false)
+	set(a.TrackIDs[0], syncedSubmissionLyrics())
+	assertPage(t, args, []int64{collaboration}, 2, false)
+
+	for _, field := range []string{"authorId", "albumId"} {
+		for _, invalid := range []any{0, -1, 1.5, "1", nil, true} {
+			raw, err := json.Marshal(map[string]any{"lyricsStatus": "none", field: invalid})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = svc.call(context.Background(), tool, raw, false)
+			var problem *mcpProblem
+			if !errors.As(err, &problem) || problem.Code != "invalid_input" || !reflect.DeepEqual(problem.Fields, []string{field}) {
+				t.Errorf("expected invalid_input for %s=%v, got %v", field, invalid, err)
+			}
 		}
 	}
 }

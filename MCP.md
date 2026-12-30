@@ -38,7 +38,7 @@ limits. Every result supplies `structuredContent` and the equivalent text:
 | Tool | Contract |
 | --- | --- |
 | `get_context` | No arguments. Identity, permission codes, configurationVersion, editable guidance, generated upload contract, and enforced workflow rules. |
-| `list_tracks_missing_lyrics` | Required `lyricsStatus` selects approved tracks with no lyrics (`none`), plain lyrics only (`plain`), or either (`not_synced`). Optional `limit` defaults to 25 (1–100). |
+| `list_tracks_missing_lyrics` | Required `lyricsStatus` selects approved tracks with no lyrics (`none`), plain lyrics only (`plain`), or either (`not_synced`). Optional `authorId`, `albumId`, `afterTrackId`, and `limit` (defaults to 25, range 1–100). |
 | `search_catalog` | query; optional entityType/page/pageSize. Published and owned pending authors/albums/tracks, case-insensitive substring matching. No automatic fuzzy identity decisions. |
 | `get_catalog_item` | entityType + entityId. Visible metadata and relationship IDs. Albums include trackIds and orderRevision from one snapshot; invisible pending tracks are excluded. |
 | `list_submissions` | Optional status/entityType/updatedSince/page/pageSize. Full owned records, feedback, revision, dependencies and allowedActions, including terminal submissions. |
@@ -266,6 +266,10 @@ repair previously incorrect ordering with explicit assignments.
 ## Finding missing lyrics
 
 Call `list_tracks_missing_lyrics` with `{"lyricsStatus":"not_synced","limit":25}`.
+Supply an optional positive integer `authorId` to include only tracks credited
+to that author (including collaborations), or `albumId` to include only tracks
+in that album. With both filters, tracks must match both. Omit both to search
+the entire library. A filter with no matching tracks returns an empty list.
 Each item includes trackId, name, trackNumber, ordered authors (id and name),
 album (id and title), and the actual lyricsStatus (none or plain). Only published
 lyrics count. Pending proposals do not change the result. No lyrics text is returned.

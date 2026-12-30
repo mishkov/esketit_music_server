@@ -380,6 +380,14 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		if status != "none" && status != lyricsTypePlain && status != "not_synced" {
 			return nil, mcpInvalid("lyricsStatus", "expected none, plain or not_synced")
 		}
+		authorID := argID(args, "authorId")
+		if _, ok := args["authorId"]; ok && authorID < 1 {
+			return nil, mcpInvalid("authorId", "expected a positive author ID")
+		}
+		albumID := argID(args, "albumId")
+		if _, ok := args["albumId"]; ok && albumID < 1 {
+			return nil, mcpInvalid("albumId", "expected a positive album ID")
+		}
 		after := argID(args, "afterTrackId")
 		if _, ok := args["afterTrackId"]; ok && after < 1 {
 			return nil, mcpInvalid("afterTrackId", "expected a positive track ID")
@@ -391,7 +399,10 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 				return nil, mcpInvalid("limit", "expected an integer from 1 to 100")
 			}
 		}
-		return repos.mcp.ListTracksMissingLyrics(ctx, status, after, int(limit))
+		return repos.mcp.ListTracksMissingLyrics(ctx, missingLyricsFilter{
+			Status: status, AuthorID: authorID, AlbumID: albumID,
+			AfterTrackID: after, Limit: int(limit),
+		})
 	case "search_catalog":
 		var input struct {
 			Query      string `json:"query"`
