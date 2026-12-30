@@ -144,6 +144,10 @@ func TestMCPProtocolAndAuthorization(t *testing.T) {
 					t.Fatalf("invalid %s filter schema: %v", name, properties)
 				}
 			}
+			field, ok := properties["excludePending"].(map[string]any)
+			if !ok || field["type"] != "boolean" || field["default"] != true {
+				t.Fatalf("invalid excludePending filter schema: %v", properties)
+			}
 			if !reflect.DeepEqual(tool.InputSchema["required"], []any{"lyricsStatus"}) {
 				t.Fatalf("unexpected required listing arguments: %v", tool.InputSchema["required"])
 			}
@@ -813,26 +817,6 @@ func TestMCPMissingLyricsArtistAndAlbumFilters(t *testing.T) {
 	set(a.TrackIDs[2], syncedSubmissionLyrics())
 
 	const tool = "list_tracks_missing_lyrics"
-	assertPage := func(t *testing.T, args map[string]any, wantIDs []int64, total int, hasMore bool) map[string]any {
-		t.Helper()
-		page := callMCP(t, svc, tool, args)
-		gotIDs := []int64{}
-		for _, raw := range page["items"].([]any) {
-			gotIDs = append(gotIDs, mcpID(raw.(map[string]any), "trackId"))
-		}
-		if !reflect.DeepEqual(gotIDs, wantIDs) || mcpID(page, "totalItems") != int64(total) || page["hasMore"] != hasMore {
-			t.Fatalf("args=%v: got %v, want IDs %v, total %d, hasMore %v", args, page, wantIDs, total, hasMore)
-		}
-		if hasMore {
-			if mcpID(page, "nextAfterTrackId") != wantIDs[len(wantIDs)-1] {
-				t.Fatalf("incorrect cursor: %v", page)
-			}
-		} else if page["nextAfterTrackId"] != nil {
-			t.Fatalf("unexpected cursor: %v", page)
-		}
-		return page
-	}
-
 	for _, tc := range []struct {
 		name string
 		args map[string]any
@@ -849,16 +833,16 @@ func TestMCPMissingLyricsArtistAndAlbumFilters(t *testing.T) {
 		{"unknown album", map[string]any{"lyricsStatus": "not_synced", "albumId": b.ID + 1000}, []int64{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertPage(t, tc.args, tc.ids, len(tc.ids), false)
+			assertMCPMissingLyricsPage(t, svc, tc.args, tc.ids, len(tc.ids), false)
 		})
 	}
 
 	args := map[string]any{"lyricsStatus": "not_synced", "authorId": artist.ID, "albumId": a.ID, "limit": 2}
-	first := assertPage(t, args, []int64{a.TrackIDs[0], a.TrackIDs[1]}, 3, true)
+	first := assertMCPMissingLyricsPage(t, svc, args, []int64{a.TrackIDs[0], a.TrackIDs[1]}, 3, true)
 	args["afterTrackId"] = first["nextAfterTrackId"]
-	assertPage(t, args, []int64{collaboration}, 3, false)
+	assertMCPMissingLyricsPage(t, svc, args, []int64{collaboration}, 3, false)
 	set(a.TrackIDs[0], syncedSubmissionLyrics())
-	assertPage(t, args, []int64{collaboration}, 2, false)
+	assertMCPMissingLyricsPage(t, svc, args, []int64{collaboration}, 2, false)
 
 	for _, field := range []string{"authorId", "albumId"} {
 		for _, invalid := range []any{0, -1, 1.5, "1", nil, true} {
@@ -873,4 +857,178 @@ func TestMCPMissingLyricsArtistAndAlbumFilters(t *testing.T) {
 			}
 		}
 	}
+}
+
+func assertMCPMissingLyricsPage(t *testing.T, svc *mcpService, args map[string]any, wantIDs []int64, total int, hasMore bool) map[string]any {
+	t.Helper()
+	page := callMCP(t, svc, "list_tracks_missing_lyrics", args)
+	gotIDs := []int64{}
+	for _, raw := range page["items"].([]any) {
+		gotIDs = append(gotIDs, mcpID(raw.(map[string]any), "trackId"))
+	}
+	if !reflect.DeepEqual(gotIDs, wantIDs) || mcpID(page, "totalItems") != int64(total) || page["hasMore"] != hasMore {
+		t.Fatalf("args=%v: got %v, want IDs %v, total %d, hasMore %v", args, page, wantIDs, total, hasMore)
+	}
+	if hasMore {
+		if mcpID(page, "nextAfterTrackId") != wantIDs[len(wantIDs)-1] {
+			t.Fatalf("incorrect cursor: %v", page)
+		}
+	} else if page["nextAfterTrackId"] != nil {
+		t.Fatalf("unexpected cursor: %v", page)
+	}
+	return page
+}
+
+func TestMCPMissingLyricsActiveLyricsProposals(t *testing.T) {
+	svc, owner := newMCPTestService(t)
+	s := svc.store
+	a, b, artist := trackNumberFixture(t, s)
+	first, second, third, fourth := a.TrackIDs[0], a.TrackIDs[1], a.TrackIDs[2], b.TrackIDs[0]
+	other := mustCreateCatalogTestUser(t, s, "other-lyrics-requester@example.com")
+	reviewer := mustCreateCatalogTestUser(t, s, "lyrics-list-reviewer@example.com")
+	plain := &upsertLyricsRequest{Type: lyricsTypePlain, PlainText: lyricsTestString("Example")}
+	if _, _, err := s.upsertLyrics(second, *plain); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(userID, trackID int64, lyrics *upsertLyricsRequest) catalogSubmissionResponse {
+		t.Helper()
+		sub, err := s.createTrackLyricsSubmission(userID, createTrackLyricsSubmissionRequest{TrackID: trackID, Lyrics: lyrics})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	own := submit(owner.ID, first, plain)
+	foreign := submit(other.ID, second, syncedSubmissionLyrics())
+	// A new track under review is outside the listing even with exclusion disabled.
+	upload := mustCreateCatalogTestUpload(t, s, owner.ID, "pending-lyrics-list.mp3")
+	if _, err := s.createTrackSubmission(owner.ID, createTrackSubmissionRequest{
+		Name: "Pending track", AlbumID: a.ID, TrackNumber: 4, AuthorIDs: []int64{artist.ID}, AudioUploadToken: upload.Token,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	all := map[string]any{"lyricsStatus": "not_synced"}
+	plainOnly := map[string]any{"lyricsStatus": "plain"}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{third, fourth}, 2, false)
+	assertMCPMissingLyricsPage(t, svc, plainOnly, []int64{}, 0, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "none", "excludePending": true}, []int64{third, fourth}, 2, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "not_synced", "excludePending": false}, []int64{first, second, third, fourth}, 4, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "plain", "excludePending": false}, []int64{second}, 1, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "none", "excludePending": false}, []int64{first, third, fourth}, 3, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "not_synced", "authorId": artist.ID, "albumId": a.ID}, []int64{third}, 1, false)
+
+	args := map[string]any{"lyricsStatus": "not_synced", "authorId": artist.ID, "limit": 1}
+	page := assertMCPMissingLyricsPage(t, svc, args, []int64{third}, 2, true)
+	args["afterTrackId"] = page["nextAfterTrackId"]
+	assertMCPMissingLyricsPage(t, svc, args, []int64{fourth}, 2, false)
+
+	lease, err := s.acquireCatalogReviewLease(reviewer.ID, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.requestCatalogSubmissionChanges(reviewer.ID, foreign.ID, lease.LeaseToken, catalogReviewDecisionRequest{Message: "Correct timing"}); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{third, fourth}, 2, false)
+	if _, err := s.cancelCatalogSubmission(other.ID, foreign.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{second, third, fourth}, 3, false)
+	assertMCPMissingLyricsPage(t, svc, plainOnly, []int64{second}, 1, false)
+	if err := s.releaseCatalogReviewLease(reviewer.ID, other.ID, lease.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+
+	rejected := submit(owner.ID, fourth, syncedSubmissionLyrics())
+	lease, err = s.acquireCatalogReviewLease(reviewer.ID, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{second, third}, 2, false)
+	if _, err := s.approveCatalogSubmission(reviewer.ID, own.ID, lease.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	// Approved plain lyrics still need syncing. The historical proposal no longer blocks them.
+	assertMCPMissingLyricsPage(t, svc, all, []int64{first, second, third}, 3, false)
+	assertMCPMissingLyricsPage(t, svc, plainOnly, []int64{first, second}, 2, false)
+	if _, err := s.rejectCatalogSubmission(reviewer.ID, rejected.ID, lease.LeaseToken, catalogReviewDecisionRequest{Message: "Wrong recording"}); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{first, second, third, fourth}, 4, false)
+	approved := submit(owner.ID, fourth, syncedSubmissionLyrics())
+	if _, err := s.approveCatalogSubmission(reviewer.ID, approved.ID, lease.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "not_synced", "excludePending": false}, []int64{first, second, third}, 3, false)
+
+	for _, invalid := range []any{nil, 0, 1, "true", []bool{true}} {
+		raw, err := json.Marshal(map[string]any{"lyricsStatus": "none", "excludePending": invalid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = svc.call(context.Background(), "list_tracks_missing_lyrics", raw, false)
+		var problem *mcpProblem
+		if !errors.As(err, &problem) || problem.Code != "invalid_input" || !reflect.DeepEqual(problem.Fields, []string{"excludePending"}) {
+			t.Errorf("expected invalid_input for excludePending=%v, got %v", invalid, err)
+		}
+	}
+}
+
+func TestMCPMissingLyricsActiveTrackUpdates(t *testing.T) {
+	svc, owner := newMCPTestService(t)
+	s := svc.store
+	a, b, _ := trackNumberFixture(t, s)
+	first, second, third, fourth := a.TrackIDs[0], a.TrackIDs[1], a.TrackIDs[2], b.TrackIDs[0]
+	plain := upsertLyricsRequest{Type: lyricsTypePlain, PlainText: lyricsTestString("Example")}
+	for _, id := range []int64{second, fourth} {
+		if _, _, err := s.upsertLyrics(id, plain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit := func(trackID int64, patch trackUpdatePatch) catalogSubmissionResponse {
+		t.Helper()
+		sub, err := s.createTrackUpdateSubmission(owner.ID, createTrackUpdateSubmissionRequest{TrackID: trackID, trackUpdatePatch: patch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	payload, err := json.Marshal(syncedSubmissionLyrics())
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := submit(first, trackUpdatePatch{Lyrics: payload})
+	// The snapshot includes existing plain lyrics, but the edit only changes metadata.
+	submit(second, trackUpdatePatch{Name: updateTestPtr("Renamed track")})
+	token := trackUpdateTestAudio(t, svc, "missing-lyrics-audio")
+	audio := submit(third, trackUpdatePatch{AudioUploadToken: &token})
+	remove := submit(fourth, trackUpdatePatch{Lyrics: json.RawMessage("null")})
+
+	all := map[string]any{"lyricsStatus": "not_synced"}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{second}, 1, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "none"}, []int64{}, 0, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "plain"}, []int64{second}, 1, false)
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "not_synced", "excludePending": false}, []int64{first, second, third, fourth}, 4, false)
+
+	reviewer := mustCreateCatalogTestUser(t, s, "track-update-list-reviewer@example.com")
+	lease, err := s.acquireCatalogReviewLease(reviewer.ID, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.requestCatalogSubmissionChanges(reviewer.ID, add.ID, lease.LeaseToken, catalogReviewDecisionRequest{Message: "Correct lyrics"}); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{second}, 1, false)
+	if _, err := s.cancelCatalogSubmission(owner.ID, add.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cancelCatalogSubmission(owner.ID, audio.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, all, []int64{first, second, third}, 3, false)
+	if _, err := s.approveCatalogSubmission(reviewer.ID, remove.ID, lease.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	assertMCPMissingLyricsPage(t, svc, map[string]any{"lyricsStatus": "none"}, []int64{first, third, fourth}, 3, false)
 }

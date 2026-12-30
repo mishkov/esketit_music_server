@@ -252,11 +252,12 @@ type missingLyricsPage struct {
 }
 
 type missingLyricsFilter struct {
-	Status       string
-	AuthorID     int64
-	AlbumID      int64
-	AfterTrackID int64
-	Limit        int
+	Status         string
+	AuthorID       int64
+	AlbumID        int64
+	ExcludePending bool
+	AfterTrackID   int64
+	Limit          int
 }
 
 func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter missingLyricsFilter) (page missingLyricsPage, returnErr error) {
@@ -273,6 +274,20 @@ func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter
 	if filter.AlbumID != 0 {
 		matches += ` AND t.album_id=?`
 		args = append(args, filter.AlbumID)
+	}
+	if filter.ExcludePending {
+		// Submissions have a non-null entity_id. Select blocked track IDs once
+		// across all requesters, using the existing status index.
+		matches += ` AND t.id NOT IN (
+			SELECT s.entity_id FROM catalog_submissions s
+			WHERE s.status IN (?, ?) AND
+			(s.entity_type=? OR (s.entity_type=? AND EXISTS (
+				SELECT 1 FROM json_each(s.snapshot_json, '$.changedFields')
+				WHERE value IN ('lyrics', 'audioFilePath')
+			)))
+		)`
+		args = append(args, catalogSubmissionStatusPendingReview, catalogSubmissionStatusChangesRequested,
+			catalogSubmissionEntityTrackLyrics, catalogSubmissionEntityTrackUpdate)
 	}
 	if err := r.q.QueryRowContext(ctx, "SELECT COUNT(*)"+matches, args...).Scan(&page.TotalItems); err != nil {
 		return page, translateSQLiteError(err)

@@ -388,6 +388,14 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		if _, ok := args["albumId"]; ok && albumID < 1 {
 			return nil, mcpInvalid("albumId", "expected a positive album ID")
 		}
+		excludePending := true
+		if raw, ok := args["excludePending"]; ok {
+			var value *bool
+			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+				return nil, mcpInvalid("excludePending", "expected a boolean")
+			}
+			excludePending = *value
+		}
 		after := argID(args, "afterTrackId")
 		if _, ok := args["afterTrackId"]; ok && after < 1 {
 			return nil, mcpInvalid("afterTrackId", "expected a positive track ID")
@@ -401,7 +409,7 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		}
 		return repos.mcp.ListTracksMissingLyrics(ctx, missingLyricsFilter{
 			Status: status, AuthorID: authorID, AlbumID: albumID,
-			AfterTrackID: after, Limit: int(limit),
+			ExcludePending: excludePending, AfterTrackID: after, Limit: int(limit),
 		})
 	case "search_catalog":
 		var input struct {

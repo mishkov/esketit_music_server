@@ -240,11 +240,12 @@ func mcpToolSpecs() []mcpToolSpec {
 	lyrics := schema(map[string]any{"type": map[string]any{"type": "string", "enum": []string{"plain", "synced"}}, "plainText": text("Required for plain lyrics; omit for synced lyrics."), "languageCode": text("Sourced language code, if known."), "source": text("Lyrics provenance, if known."), "isVerified": map[string]any{"type": "boolean"}, "lines": map[string]any{"type": "array", "items": lyricsLine, "description": "For synced lyrics, strictly increasing startMs; no overlap; endMs required except on the last line."}}, "type")
 	specs := []mcpToolSpec{
 		{"get_context", "Read acting identity, permissions, editable workflow/upload guidance, upload limits and server-enforced rules. Call at session start.", schema(map[string]any{}), false},
-		{"list_tracks_missing_lyrics", "List approved tracks by published lyrics in ascending track ID order. none means no lyrics, plain means plain only, not_synced includes both. Optionally filter by artist, album, or both. Continue with nextAfterTrackId while hasMore is true, keeping the same filters.", schema(map[string]any{
-			"lyricsStatus": map[string]any{"type": "string", "enum": []string{"none", "plain", "not_synced"}},
-			"authorId":     map[string]any{"type": "integer", "minimum": 1, "description": "Include tracks credited to this author, including collaborations."},
-			"albumId":      map[string]any{"type": "integer", "minimum": 1, "description": "Include tracks belonging to this album."},
-			"afterTrackId": id, "limit": pageSize,
+		{"list_tracks_missing_lyrics", "List approved tracks by published lyrics in ascending track ID order. none means no lyrics, plain means plain only, not_synced includes both. By default, exclude tracks with active lyrics or audio-changing proposals from any requester. Optionally filter by artist, album, or both. Continue with nextAfterTrackId while hasMore is true, keeping the same filters.", schema(map[string]any{
+			"lyricsStatus":   map[string]any{"type": "string", "enum": []string{"none", "plain", "not_synced"}},
+			"authorId":       map[string]any{"type": "integer", "minimum": 1, "description": "Include tracks credited to this author, including collaborations."},
+			"albumId":        map[string]any{"type": "integer", "minimum": 1, "description": "Include tracks belonging to this album."},
+			"excludePending": map[string]any{"type": "boolean", "default": true, "description": "Exclude tracks with pending_review or changes_requested lyrics proposals, or track update proposals that change lyrics or audio. Set false to include them based on published lyrics."},
+			"afterTrackId":   id, "limit": pageSize,
 		}, "lyricsStatus"), false},
 		{"search_catalog", "Find candidate matches among published entities and the acting user's pending entities. Search before creating; inspect IDs and relationships to confirm matches.", schema(map[string]any{"query": text("Case-insensitive substring search."), "entityType": kind, "page": page, "pageSize": pageSize}, "query"), false},
 		{"get_catalog_item", "Read a visible author, album or track, including track lyrics and relationship IDs. Albums include trackIds and orderRevision from one snapshot; trackIds exclude invisible pending tracks. Reordering requires the complete album membership.", schema(map[string]any{"entityType": kind, "entityId": id}, "entityType", "entityId"), false},

@@ -38,7 +38,7 @@ limits. Every result supplies `structuredContent` and the equivalent text:
 | Tool | Contract |
 | --- | --- |
 | `get_context` | No arguments. Identity, permission codes, configurationVersion, editable guidance, generated upload contract, and enforced workflow rules. |
-| `list_tracks_missing_lyrics` | Required `lyricsStatus` selects approved tracks with no lyrics (`none`), plain lyrics only (`plain`), or either (`not_synced`). Optional `authorId`, `albumId`, `afterTrackId`, and `limit` (defaults to 25, range 1–100). |
+| `list_tracks_missing_lyrics` | Required `lyricsStatus` selects approved tracks with no lyrics (`none`), plain lyrics only (`plain`), or either (`not_synced`). Optional `authorId`, `albumId`, `excludePending` (defaults to true), `afterTrackId`, and `limit` (defaults to 25, range 1–100). |
 | `search_catalog` | query; optional entityType/page/pageSize. Published and owned pending authors/albums/tracks, case-insensitive substring matching. No automatic fuzzy identity decisions. |
 | `get_catalog_item` | entityType + entityId. Visible metadata and relationship IDs. Albums include trackIds and orderRevision from one snapshot; invisible pending tracks are excluded. |
 | `list_submissions` | Optional status/entityType/updatedSince/page/pageSize. Full owned records, feedback, revision, dependencies and allowedActions, including terminal submissions. |
@@ -272,7 +272,13 @@ in that album. With both filters, tracks must match both. Omit both to search
 the entire library. A filter with no matching tracks returns an empty list.
 Each item includes trackId, name, trackNumber, ordered authors (id and name),
 album (id and title), and the actual lyricsStatus (none or plain). Only published
-lyrics count. Pending proposals do not change the result. No lyrics text is returned.
+lyrics count. No lyrics text is returned.
+By default, tracks with a `pending_review` or `changes_requested` lyrics proposal,
+or a track update proposal that changes lyrics or audio, are excluded across all
+requesters. Metadata-only track updates and terminal proposals (`approved`,
+`rejected`, `cancelled`) do not exclude tracks. Set `excludePending: false`
+to include tracks with active proposals according to their published lyrics status.
+Pending and other unpublished tracks remain excluded regardless of this setting.
 While hasMore is true, pass nextAfterTrackId as afterTrackId with the same filter.
 IDs increase across pages even when earlier tracks gain lyrics. totalItems counts
 all current matches before applying the cursor. Restart without a cursor to pick
