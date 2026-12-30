@@ -122,7 +122,7 @@ func TestMCPProtocolAndAuthorization(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
 		t.Fatalf("list: %s", rec.Body.String())
 	}
-	if len(listing.Result.Tools) != 25 {
+	if len(listing.Result.Tools) != 26 {
 		t.Fatalf("tools=%d %s", len(listing.Result.Tools), rec.Body.String())
 	}
 	for _, tool := range listing.Result.Tools {
@@ -625,7 +625,7 @@ func TestMCPOfficialClientInteroperability(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 25 {
+	if err != nil || len(tools.Tools) != 26 {
 		t.Fatalf("tools=%v err=%v", tools, err)
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "submit_author", Arguments: map[string]any{"requestId": "sdk-author", "currentName": "SDK Artist"}})
@@ -722,6 +722,50 @@ func TestMCPPublicProxyHostAndGeneratedUploadURL(t *testing.T) {
 		}
 		if rec.Code != expected {
 			t.Fatalf("host %s=%d %s", host, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestMCPMissingLyrics(t *testing.T) {
+	svc, owner := newMCPTestService(t)
+	a, b, artist := trackNumberFixture(t, svc.store)
+	const tool = "list_tracks_missing_lyrics"
+	upload := mustCreateCatalogTestUpload(t, svc.store, owner.ID, "pending.mp3")
+	if _, err := svc.store.createTrackSubmission(owner.ID, createTrackSubmissionRequest{Name: "Pending", AlbumID: a.ID, TrackNumber: 4, AuthorIDs: []int64{artist.ID}, AudioUploadToken: upload.Token}); err != nil {
+		t.Fatal(err)
+	}
+	empty := callMCP(t, svc, tool, map[string]any{"lyricsStatus": "plain"})
+	if len(empty["items"].([]any)) != 0 || empty["hasMore"] != false {
+		t.Fatal(empty)
+	}
+	set := func(id int64, req *upsertLyricsRequest) {
+		t.Helper()
+		if _, _, err := svc.store.upsertLyrics(id, *req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(a.TrackIDs[1], &upsertLyricsRequest{Type: lyricsTypePlain, PlainText: lyricsTestString("Example")})
+	set(a.TrackIDs[2], syncedSubmissionLyrics())
+	for status, count := range map[string]int{"none": 2, "plain": 1, "not_synced": 3} {
+		result := callMCP(t, svc, tool, map[string]any{"lyricsStatus": status})
+		if len(result["items"].([]any)) != count || mcpID(result, "totalItems") != int64(count) {
+			t.Fatal(result)
+		}
+	}
+	first := callMCP(t, svc, tool, map[string]any{"lyricsStatus": "not_synced", "limit": 1})
+	item := first["items"].([]any)[0].(map[string]any)
+	if first["hasMore"] != true || mcpID(first, "nextAfterTrackId") != a.TrackIDs[0] || item["lyricsStatus"] != "none" || item["album"].(map[string]any)["title"] != a.Title || item["authors"].([]any)[0].(map[string]any)["name"] != artist.CurrentName {
+		t.Fatal(first)
+	}
+	set(a.TrackIDs[0], syncedSubmissionLyrics())
+	last := callMCP(t, svc, tool, map[string]any{"lyricsStatus": "not_synced", "afterTrackId": first["nextAfterTrackId"]})
+	items := last["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["lyricsStatus"] != "plain" || mcpID(items[1].(map[string]any), "trackId") != b.TrackIDs[0] || last["hasMore"] != false || last["nextAfterTrackId"] != nil {
+		t.Fatal(last)
+	}
+	for _, raw := range []string{`{}`, `{"lyricsStatus":"synced"}`, `{"lyricsStatus":"none","limit":101}`, `{"lyricsStatus":"none","afterTrackId":0}`} {
+		if _, err := svc.call(context.Background(), tool, json.RawMessage(raw), false); err == nil {
+			t.Errorf("accepted %s", raw)
 		}
 	}
 }

@@ -375,6 +375,23 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		return item, nil
 	case "get_catalog_item":
 		return mcpCatalogItem(ctx, repos, userID, argString(args, "entityType"), argID(args, "entityId"))
+	case "list_tracks_missing_lyrics":
+		status := argString(args, "lyricsStatus")
+		if status != "none" && status != lyricsTypePlain && status != "not_synced" {
+			return nil, mcpInvalid("lyricsStatus", "expected none, plain or not_synced")
+		}
+		after := argID(args, "afterTrackId")
+		if _, ok := args["afterTrackId"]; ok && after < 1 {
+			return nil, mcpInvalid("afterTrackId", "expected a positive track ID")
+		}
+		limit := int64(25)
+		if _, ok := args["limit"]; ok {
+			limit = argID(args, "limit")
+			if limit < 1 || limit > 100 {
+				return nil, mcpInvalid("limit", "expected an integer from 1 to 100")
+			}
+		}
+		return repos.mcp.ListTracksMissingLyrics(ctx, status, after, int(limit))
 	case "search_catalog":
 		var input struct {
 			Query      string `json:"query"`
