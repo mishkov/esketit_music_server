@@ -562,7 +562,7 @@ func scanTrack(row rowScanner) (track, error) {
 	var item track
 	var authorIDsJSON, additionalInfoJSON, sourceMetadataJSON, createdAt string
 	var requestedBy sql.NullInt64
-	if err := row.Scan(&item.ID, &item.Name, &authorIDsJSON, &item.AlbumID, &item.AudioFilePath, &additionalInfoJSON, &sourceMetadataJSON, &createdAt, &item.PublicationStatus, &requestedBy, &item.TrackNumber); err != nil {
+	if err := row.Scan(&item.ID, &item.Name, &authorIDsJSON, &item.AlbumID, &item.AudioFilePath, &additionalInfoJSON, &sourceMetadataJSON, &createdAt, &item.PublicationStatus, &requestedBy, &item.TrackNumber, &item.IsLyricsApplicable); err != nil {
 		return track{}, translateSQLiteError(err)
 	}
 	if err := unmarshalJSONColumn(authorIDsJSON, &item.AuthorIDs); err != nil {
@@ -650,8 +650,8 @@ func (r *sqliteRepositories) InsertTrack(ctx context.Context, item track) error 
 	if err != nil {
 		return err
 	}
-	_, err = r.q.ExecContext(ctx, `INSERT INTO tracks (id, name, author_ids_json, album_id, audio_file_path, additional_info_json, source_metadata_json, created_at, publication_status, requested_by_user_id, track_number)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, item.ID, item.Name, authorIDsJSON, item.AlbumID, item.AudioFilePath, additionalInfoJSON, sourceMetadataJSON, formatSQLiteTime(item.CreatedAt), normalizePublicationStatus(item.PublicationStatus), item.RequestedByUserID, item.TrackNumber)
+	_, err = r.q.ExecContext(ctx, `INSERT INTO tracks (id, name, author_ids_json, album_id, audio_file_path, additional_info_json, source_metadata_json, created_at, publication_status, requested_by_user_id, track_number, is_lyrics_applicable)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, item.ID, item.Name, authorIDsJSON, item.AlbumID, item.AudioFilePath, additionalInfoJSON, sourceMetadataJSON, formatSQLiteTime(item.CreatedAt), normalizePublicationStatus(item.PublicationStatus), item.RequestedByUserID, item.TrackNumber, boolToSQLiteInt(item.IsLyricsApplicable))
 	return trackWriteError(err)
 }
 
@@ -661,8 +661,8 @@ func (r *sqliteRepositories) UpdateTrack(ctx context.Context, item track) error 
 		return err
 	}
 	result, err := r.q.ExecContext(ctx, `UPDATE tracks SET name = ?, author_ids_json = ?, album_id = ?, audio_file_path = ?,
-		additional_info_json = ?, source_metadata_json = ?, created_at = ?, publication_status = ?, requested_by_user_id = ?, track_number = ? WHERE id = ?`,
-		item.Name, authorIDsJSON, item.AlbumID, item.AudioFilePath, additionalInfoJSON, sourceMetadataJSON, formatSQLiteTime(item.CreatedAt), normalizePublicationStatus(item.PublicationStatus), item.RequestedByUserID, item.TrackNumber, item.ID)
+		additional_info_json = ?, source_metadata_json = ?, created_at = ?, publication_status = ?, requested_by_user_id = ?, track_number = ?, is_lyrics_applicable = ? WHERE id = ?`,
+		item.Name, authorIDsJSON, item.AlbumID, item.AudioFilePath, additionalInfoJSON, sourceMetadataJSON, formatSQLiteTime(item.CreatedAt), normalizePublicationStatus(item.PublicationStatus), item.RequestedByUserID, item.TrackNumber, boolToSQLiteInt(item.IsLyricsApplicable), item.ID)
 	if err != nil {
 		return trackWriteError(err)
 	}

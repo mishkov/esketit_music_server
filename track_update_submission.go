@@ -22,16 +22,35 @@ type trackUpdateState struct {
 	track
 	Lyrics *upsertLyricsRequest `json:"lyrics"`
 }
+
+// Decode the embedded track and lyrics separately, because track's JSON
+// decoder supplies defaults for historical snapshots.
+func (s *trackUpdateState) UnmarshalJSON(raw []byte) error {
+	var item track
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return err
+	}
+	var fields struct {
+		Lyrics *upsertLyricsRequest `json:"lyrics"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	*s = trackUpdateState{track: item, Lyrics: fields.Lyrics}
+	return nil
+}
+
 type trackUpdatePatch struct {
-	Name             *string           `json:"name,omitempty"`
-	AuthorIDs        *[]int64          `json:"authorIds,omitempty"`
-	AlbumID          *int64            `json:"albumId,omitempty"`
-	TrackNumber      *int              `json:"trackNumber,omitempty"`
-	AudioUploadToken *string           `json:"audioUploadToken,omitempty"`
-	AdditionalInfo   *[]additionalInfo `json:"additionalInfo,omitempty"`
-	SourceMetadata   *[]sourceMetadata `json:"sourceMetadata,omitempty"`
-	Lyrics           json.RawMessage   `json:"lyrics,omitempty"`
-	Reason           *string           `json:"reason,omitempty"`
+	IsLyricsApplicable *bool             `json:"isLyricsApplicable,omitempty"`
+	Name               *string           `json:"name,omitempty"`
+	AuthorIDs          *[]int64          `json:"authorIds,omitempty"`
+	AlbumID            *int64            `json:"albumId,omitempty"`
+	TrackNumber        *int              `json:"trackNumber,omitempty"`
+	AudioUploadToken   *string           `json:"audioUploadToken,omitempty"`
+	AdditionalInfo     *[]additionalInfo `json:"additionalInfo,omitempty"`
+	SourceMetadata     *[]sourceMetadata `json:"sourceMetadata,omitempty"`
+	Lyrics             json.RawMessage   `json:"lyrics,omitempty"`
+	Reason             *string           `json:"reason,omitempty"`
 }
 type createTrackUpdateSubmissionRequest struct {
 	TrackID int64 `json:"trackId"`
@@ -92,7 +111,7 @@ func trackUpdateChangedFields(before, after trackUpdateState) []string {
 	a, _ := catalogSubmissionSnapshot(before)
 	b, _ := catalogSubmissionSnapshot(after)
 	fields := []string{}
-	for _, key := range []string{"name", "authorIds", "albumId", "trackNumber", "audioFilePath", "additionalInfo", "sourceMetadata", "lyrics"} {
+	for _, key := range []string{"name", "authorIds", "albumId", "trackNumber", "audioFilePath", "additionalInfo", "sourceMetadata", "lyrics", "isLyricsApplicable"} {
 		if !reflect.DeepEqual(a[key], b[key]) {
 			fields = append(fields, key)
 		}
@@ -110,6 +129,11 @@ func rebaseTrackUpdate(p *trackUpdateProposal, current trackUpdateState) error {
 	}
 	for _, key := range p.ChangedFields {
 		rebased[key] = original[key]
+	}
+	if p.AudioUploadToken != "" {
+		// Applicability belongs to the proposed recording, including when its
+		// value matched the original recording and was absent from ChangedFields.
+		rebased["isLyricsApplicable"] = original["isLyricsApplicable"]
 	}
 	raw, err := json.Marshal(rebased)
 	if err != nil {
@@ -155,6 +179,7 @@ func applyTrackUpdatePatch(p *trackUpdateProposal, patch trackUpdatePatch, subID
 			}
 		}
 	}
+	previousToken := p.AudioUploadToken
 	if patch.AudioUploadToken != nil {
 		p.AudioUploadToken = strings.TrimSpace(*patch.AudioUploadToken)
 		p.After.AudioFilePath = p.Before.AudioFilePath
@@ -162,6 +187,7 @@ func applyTrackUpdatePatch(p *trackUpdateProposal, patch trackUpdatePatch, subID
 			p.After.AudioFilePath = fmt.Sprintf("/api/catalog-submissions/track-updates/%d/audio", subID)
 		}
 	}
+	p.After.IsLyricsApplicable = resolveLyricsApplicability(p.After.IsLyricsApplicable, patch.IsLyricsApplicable, previousToken != p.AudioUploadToken)
 	p.ChangedFields = trackUpdateChangedFields(p.Before, p.After)
 	if len(p.ChangedFields) == 0 {
 		return fmt.Errorf("%w: proposal must change at least one editable track field", errInvalidTrack)
@@ -214,6 +240,9 @@ func validateTrackUpdate(ctx context.Context, repos domainRepositories, userID i
 		if other.ID != t.ID && other.TrackNumber == t.TrackNumber {
 			return errTrackNumberConflict
 		}
+	}
+	if err := validateLyricsApplicability(t.IsLyricsApplicable, p.After.Lyrics != nil); err != nil {
+		return err
 	}
 	if p.After.Lyrics != nil {
 		return validateProposedLyrics(t.ID, p.After.Lyrics)
@@ -479,17 +508,21 @@ func (s *trackStore) applyTrackUpdateProposal(ctx context.Context, repos domainR
 		err = loadErr
 		return
 	}
+	lyricsChanged := !reflect.DeepEqual(p.Before.Lyrics, p.After.Lyrics)
+	if lyricsChanged && p.After.Lyrics == nil {
+		// Explicit removal must precede marking lyrics inapplicable. Both
+		// writes roll back together if the track update fails.
+		if err = repos.lyrics.DeleteByTrackID(ctx, p.TrackID); err != nil {
+			return
+		}
+	}
 	t := p.After.track
-	p.After.track, _, err = state.update(t.ID, upsertTrackRequest{Name: t.Name, AuthorIDs: t.AuthorIDs, AlbumID: t.AlbumID, TrackNumber: t.TrackNumber, AudioFilePath: t.AudioFilePath, AdditionalInfo: t.AdditionalInfo, SourceMetadata: t.SourceMetadata})
+	p.After.track, _, err = state.update(t.ID, upsertTrackRequest{Name: t.Name, AuthorIDs: t.AuthorIDs, AlbumID: t.AlbumID, TrackNumber: t.TrackNumber, AudioFilePath: t.AudioFilePath, AdditionalInfo: t.AdditionalInfo, SourceMetadata: t.SourceMetadata, IsLyricsApplicable: &t.IsLyricsApplicable})
 	if err != nil {
 		return
 	}
-	if !reflect.DeepEqual(p.Before.Lyrics, p.After.Lyrics) {
-		if p.After.Lyrics == nil {
-			err = repos.lyrics.DeleteByTrackID(ctx, p.TrackID)
-		} else {
-			_, _, err = saveLyrics(ctx, repos, p.TrackID, *p.After.Lyrics)
-		}
+	if lyricsChanged && p.After.Lyrics != nil {
+		_, _, err = saveLyrics(ctx, repos, p.TrackID, *p.After.Lyrics)
 	}
 	return
 }
@@ -584,7 +617,7 @@ func decodeTrackUpdateArguments(raw json.RawMessage, target any) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return mcpInvalid("arguments", "expected an object")
 	}
-	for _, key := range []string{"trackId", "name", "authorIds", "albumId", "trackNumber", "audioUploadToken", "additionalInfo", "sourceMetadata", "reason", "expectedRevision", "refreshBaseline"} {
+	for _, key := range []string{"trackId", "name", "authorIds", "albumId", "trackNumber", "audioUploadToken", "additionalInfo", "sourceMetadata", "reason", "expectedRevision", "refreshBaseline", "isLyricsApplicable"} {
 		if value, ok := fields[key]; ok && strings.TrimSpace(string(value)) == "null" {
 			return mcpInvalid(key, "must not be null; omit to preserve or use [] to clear metadata")
 		}

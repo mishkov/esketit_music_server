@@ -3096,15 +3096,16 @@ func (s *domainState) insertTrackIfSourceAbsent(req upsertTrackRequest, target s
 		return track{}, err
 	}
 	created := track{
-		ID:             id,
-		Name:           strings.TrimSpace(req.Name),
-		AuthorIDs:      normalizeAuthorIDs(req.AuthorIDs),
-		AlbumID:        req.AlbumID,
-		TrackNumber:    req.TrackNumber,
-		AudioFilePath:  normalizeAudioFilePath(req.AudioFilePath),
-		AdditionalInfo: normalizeAdditionalInfo(req.AdditionalInfo),
-		SourceMetadata: normalizeSourceMetadata(req.SourceMetadata),
-		CreatedAt:      time.Now().UTC(),
+		ID:                 id,
+		Name:               strings.TrimSpace(req.Name),
+		AuthorIDs:          normalizeAuthorIDs(req.AuthorIDs),
+		AlbumID:            req.AlbumID,
+		TrackNumber:        req.TrackNumber,
+		AudioFilePath:      normalizeAudioFilePath(req.AudioFilePath),
+		IsLyricsApplicable: resolveLyricsApplicability(true, req.IsLyricsApplicable, false),
+		AdditionalInfo:     normalizeAdditionalInfo(req.AdditionalInfo),
+		SourceMetadata:     normalizeSourceMetadata(req.SourceMetadata),
+		CreatedAt:          time.Now().UTC(),
 	}
 	if err := s.validateTrackLocked(created); err != nil {
 		return track{}, err

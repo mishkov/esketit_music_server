@@ -4374,6 +4374,9 @@ components:
       required: [trackId]
       description: Omitted fields are preserved, [] clears metadata and null removes lyrics. At least one editable field must change.
       properties:
+        isLyricsApplicable:
+          type: boolean
+          description: Omit to preserve the published value unless audio changes, in which case it defaults to true. False requires that the proposed track has no lyrics.
         trackId:
           type: integer
           format: int64
@@ -4411,6 +4414,9 @@ components:
       additionalProperties: false
       required: [expectedRevision]
       properties:
+        isLyricsApplicable:
+          type: boolean
+          description: Omit to preserve the proposed value unless the replacement audio changes, in which case it defaults to true. False requires that the proposed track has no lyrics.
         expectedRevision:
           type: integer
           format: int64
@@ -4609,6 +4615,9 @@ components:
     CreateTrackSubmissionRequest:
       type: object
       properties:
+        isLyricsApplicable:
+          type: boolean
+          description: Defaults to true. False requires that the submitted track has no lyrics.
         lyrics:
           $ref: '#/components/schemas/UpsertTrackLyricsRequest'
         name:
@@ -4645,6 +4654,9 @@ components:
     UpdateTrackSubmissionRequest:
       type: object
       properties:
+        isLyricsApplicable:
+          type: boolean
+          description: Omit to preserve the existing value unless audio changes, in which case it defaults to true. False requires that the track has no lyrics.
         lyrics:
           $ref: '#/components/schemas/UpsertTrackLyricsRequest'
         name:
@@ -5076,6 +5088,9 @@ components:
     Track:
       type: object
       properties:
+        isLyricsApplicable:
+          type: boolean
+          description: Whether meaningful lyrics are applicable to this recording. True by default.
         id:
           type: integer
           format: int64
@@ -5157,11 +5172,14 @@ components:
           format: int64
           minimum: 1
           nullable: true
-      required: [id, name, authorIds, albumId, trackNumber, audioFilePath, genres, additionalInfo, sourceMetadata, createdAt, isFavorite, isDisliked, isAvailable, publicationStatus]
+      required: [id, name, authorIds, albumId, trackNumber, audioFilePath, isLyricsApplicable, genres, additionalInfo, sourceMetadata, createdAt, isFavorite, isDisliked, isAvailable, publicationStatus]
 
     UpsertTrackRequest:
       type: object
       properties:
+        isLyricsApplicable:
+          type: boolean
+          description: Omit on creation to default to true; on edits preserve the existing value unless audio changes. False requires that the track has no lyrics.
         name:
           type: string
           minLength: 1

@@ -13,6 +13,7 @@ import (
 // MCPRepository keeps configuration, durable retry receipts and staged media at
 // the same storage boundary as the catalog submission service.
 type MCPRepository interface {
+	ListTracksMissingLyrics(context.Context, missingLyricsFilter) (missingLyricsPage, error)
 	SearchMCPCatalog(context.Context, int64, string, string, int, int) ([]searchReference, int, error)
 	MCPAuthorReferenced(context.Context, int64) (bool, error)
 	GetMCPSettings(context.Context) (mcpSettings, error)
@@ -232,4 +233,93 @@ func (r *sqliteRepositories) MCPAuthorReferenced(ctx context.Context, id int64) 
 	var found bool
 	err := r.q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tracks,json_each(tracks.author_ids_json) WHERE CAST(json_each.value AS INTEGER)=? UNION ALL SELECT 1 FROM albums,json_each(albums.author_ids_json) WHERE CAST(json_each.value AS INTEGER)=?)`, id, id).Scan(&found)
 	return found, translateSQLiteError(err)
+}
+
+type missingLyricsTrack struct {
+	TrackID            int64           `json:"trackId"`
+	Name               string          `json:"name"`
+	TrackNumber        int             `json:"trackNumber"`
+	Authors            json.RawMessage `json:"authors"`
+	Album              json.RawMessage `json:"album"`
+	LyricsStatus       string          `json:"lyricsStatus"`
+	IsLyricsApplicable bool            `json:"isLyricsApplicable"`
+}
+
+type missingLyricsPage struct {
+	Items            []missingLyricsTrack `json:"items"`
+	TotalItems       int                  `json:"totalItems"`
+	HasMore          bool                 `json:"hasMore"`
+	NextAfterTrackID *int64               `json:"nextAfterTrackId"`
+}
+
+type missingLyricsFilter struct {
+	Status               string
+	AuthorID             int64
+	AlbumID              int64
+	ExcludePending       bool
+	LyricsApplicableOnly bool
+	AfterTrackID         int64
+	Limit                int
+}
+
+func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter missingLyricsFilter) (page missingLyricsPage, returnErr error) {
+	matches := ` FROM tracks t LEFT JOIN lyrics l ON l.track_id=t.id
+ JOIN albums a ON a.id=t.album_id
+ WHERE t.publication_status='published' AND
+ ((l.track_id IS NULL AND ? IN ('none','not_synced')) OR
+ (l.type='plain' AND ? IN ('plain','not_synced')))`
+	args := []any{filter.Status, filter.Status}
+	if filter.LyricsApplicableOnly {
+		matches += ` AND t.is_lyrics_applicable=1`
+	}
+	if filter.AuthorID != 0 {
+		matches += ` AND EXISTS (SELECT 1 FROM json_each(t.author_ids_json) WHERE CAST(value AS INTEGER)=?)`
+		args = append(args, filter.AuthorID)
+	}
+	if filter.AlbumID != 0 {
+		matches += ` AND t.album_id=?`
+		args = append(args, filter.AlbumID)
+	}
+	if filter.ExcludePending {
+		// Submissions have a non-null entity_id. Select blocked track IDs once
+		// across all requesters, using the existing status index.
+		matches += ` AND t.id NOT IN (
+			SELECT s.entity_id FROM catalog_submissions s
+			WHERE s.status IN (?, ?) AND
+			(s.entity_type=? OR (s.entity_type=? AND EXISTS (
+				SELECT 1 FROM json_each(s.snapshot_json, '$.changedFields')
+				WHERE value IN ('lyrics', 'audioFilePath', 'isLyricsApplicable')
+			)))
+		)`
+		args = append(args, catalogSubmissionStatusPendingReview, catalogSubmissionStatusChangesRequested,
+			catalogSubmissionEntityTrackLyrics, catalogSubmissionEntityTrackUpdate)
+	}
+	if err := r.q.QueryRowContext(ctx, "SELECT COUNT(*)"+matches, args...).Scan(&page.TotalItems); err != nil {
+		return page, translateSQLiteError(err)
+	}
+	rows, err := r.q.QueryContext(ctx, `SELECT t.id,t.name,t.track_number,
+ (SELECT json_group_array(json_object('id',ar.id,'name',ar.current_name) ORDER BY ids.key)
+ FROM json_each(t.author_ids_json) ids JOIN authors ar ON ar.id=ids.value),
+ json_object('id',a.id,'title',a.title),coalesce(l.type,'none'),t.is_lyrics_applicable`+matches+`
+ AND t.id>? ORDER BY t.id LIMIT ?`, append(args, filter.AfterTrackID, filter.Limit+1)...)
+	if err != nil {
+		return page, translateSQLiteError(err)
+	}
+	defer joinRowsCloseError(&returnErr, rows, "list tracks missing lyrics")
+	page.Items = []missingLyricsTrack{}
+	for rows.Next() {
+		if len(page.Items) == filter.Limit {
+			page.HasMore = true
+			page.NextAfterTrackID = &page.Items[filter.Limit-1].TrackID
+			break
+		}
+		var item missingLyricsTrack
+		var authors, album []byte
+		if err := rows.Scan(&item.TrackID, &item.Name, &item.TrackNumber, &authors, &album, &item.LyricsStatus, &item.IsLyricsApplicable); err != nil {
+			return page, translateSQLiteError(err)
+		}
+		item.Authors, item.Album = authors, album
+		page.Items = append(page.Items, item)
+	}
+	return page, translateSQLiteError(rows.Err())
 }

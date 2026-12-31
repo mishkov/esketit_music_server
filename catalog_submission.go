@@ -130,25 +130,27 @@ type catalogReviewDecisionRequest struct {
 }
 
 type createTrackSubmissionRequest struct {
-	Lyrics           *upsertLyricsRequest `json:"lyrics,omitempty"`
-	Name             string               `json:"name"`
-	AuthorIDs        []int64              `json:"authorIds"`
-	AlbumID          int64                `json:"albumId"`
-	TrackNumber      int                  `json:"trackNumber"`
-	AudioUploadToken string               `json:"audioUploadToken"`
-	AdditionalInfo   []additionalInfo     `json:"additionalInfo"`
-	SourceMetadata   []sourceMetadata     `json:"sourceMetadata"`
+	IsLyricsApplicable *bool                `json:"isLyricsApplicable,omitempty"`
+	Lyrics             *upsertLyricsRequest `json:"lyrics,omitempty"`
+	Name               string               `json:"name"`
+	AuthorIDs          []int64              `json:"authorIds"`
+	AlbumID            int64                `json:"albumId"`
+	TrackNumber        int                  `json:"trackNumber"`
+	AudioUploadToken   string               `json:"audioUploadToken"`
+	AdditionalInfo     []additionalInfo     `json:"additionalInfo"`
+	SourceMetadata     []sourceMetadata     `json:"sourceMetadata"`
 }
 
 type updateTrackSubmissionRequest struct {
-	Lyrics           *upsertLyricsRequest `json:"lyrics,omitempty"`
-	Name             string               `json:"name"`
-	AuthorIDs        []int64              `json:"authorIds"`
-	AlbumID          int64                `json:"albumId"`
-	TrackNumber      int                  `json:"trackNumber"`
-	AudioUploadToken string               `json:"audioUploadToken,omitempty"`
-	AdditionalInfo   []additionalInfo     `json:"additionalInfo"`
-	SourceMetadata   []sourceMetadata     `json:"sourceMetadata"`
+	IsLyricsApplicable *bool                `json:"isLyricsApplicable,omitempty"`
+	Lyrics             *upsertLyricsRequest `json:"lyrics,omitempty"`
+	Name               string               `json:"name"`
+	AuthorIDs          []int64              `json:"authorIds"`
+	AlbumID            int64                `json:"albumId"`
+	TrackNumber        int                  `json:"trackNumber"`
+	AudioUploadToken   string               `json:"audioUploadToken,omitempty"`
+	AdditionalInfo     []additionalInfo     `json:"additionalInfo"`
+	SourceMetadata     []sourceMetadata     `json:"sourceMetadata"`
 }
 
 type catalogSubmissionUpload struct {
@@ -314,6 +316,7 @@ func (s *trackStore) createTrackSubmission(requesterUserID int64, request create
 		item, err := state.create(upsertTrackRequest{
 			Name: request.Name, AuthorIDs: request.AuthorIDs, AlbumID: request.AlbumID, TrackNumber: request.TrackNumber,
 			AudioFilePath: "/api/catalog-submissions/tracks/pending/audio", AdditionalInfo: request.AdditionalInfo, SourceMetadata: request.SourceMetadata,
+			IsLyricsApplicable: request.IsLyricsApplicable,
 		})
 		if err != nil {
 			return err
@@ -600,9 +603,11 @@ func (s *trackStore) updateTrackSubmission(requesterUserID, trackID int64, reque
 				return err
 			}
 		}
+		applicable := resolveLyricsApplicability(current.IsLyricsApplicable, request.IsLyricsApplicable, strings.TrimSpace(request.AudioUploadToken) != "")
 		item, found, err := state.update(trackID, upsertTrackRequest{
 			Name: request.Name, AuthorIDs: request.AuthorIDs, AlbumID: request.AlbumID, TrackNumber: request.TrackNumber,
 			AudioFilePath: current.AudioFilePath, AdditionalInfo: request.AdditionalInfo, SourceMetadata: request.SourceMetadata,
+			IsLyricsApplicable: &applicable,
 		})
 		if err != nil {
 			return err

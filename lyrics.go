@@ -242,6 +242,16 @@ func (s *trackStore) upsertLyricsContextMode(ctx context.Context, trackID int64,
 
 // saveLyrics participates in the caller's transaction, including submission creation.
 func saveLyrics(ctx context.Context, repositories domainRepositories, trackID int64, req upsertLyricsRequest) (lyrics, bool, error) {
+	target, found, err := repositories.catalog.FindTrackByID(ctx, trackID)
+	if err != nil {
+		return lyrics{}, false, err
+	}
+	if !found {
+		return lyrics{}, false, errTrackNotFound
+	}
+	if err := validateLyricsApplicability(target.IsLyricsApplicable, true); err != nil {
+		return lyrics{}, false, err
+	}
 	previous, exists, err := repositories.lyrics.FindByTrackID(ctx, trackID)
 	if err != nil {
 		return lyrics{}, false, err
@@ -284,6 +294,23 @@ func saveLyrics(ctx context.Context, repositories domainRepositories, trackID in
 		return lyrics{}, false, fmt.Errorf("persist lyrics: %w", err)
 	}
 	return cloneLyrics(item), !exists, nil
+}
+
+func resolveLyricsApplicability(current bool, requested *bool, audioReplaced bool) bool {
+	if requested != nil {
+		return *requested
+	}
+	if audioReplaced {
+		return true
+	}
+	return current
+}
+
+func validateLyricsApplicability(applicable, hasLyrics bool) error {
+	if !applicable && hasLyrics {
+		return fmt.Errorf("%w: lyrics require isLyricsApplicable=true; remove existing lyrics explicitly before marking them not applicable", errInvalidLyricsPayload)
+	}
+	return nil
 }
 
 func (s *trackStore) deleteLyrics(trackID int64) error {
