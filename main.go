@@ -149,17 +149,30 @@ type upsertAlbumRequest struct {
 }
 
 type track struct {
-	ID                int64            `json:"id"`
-	Name              string           `json:"name"`
-	AuthorIDs         []int64          `json:"authorIds"`
-	AlbumID           int64            `json:"albumId"`
-	TrackNumber       int              `json:"trackNumber"`
-	AudioFilePath     string           `json:"audioFilePath"`
-	AdditionalInfo    []additionalInfo `json:"additionalInfo"`
-	SourceMetadata    []sourceMetadata `json:"sourceMetadata"`
-	CreatedAt         time.Time        `json:"createdAt"`
-	PublicationStatus string           `json:"publicationStatus"`
-	RequestedByUserID *int64           `json:"requestedByUserId,omitempty"`
+	ID                 int64            `json:"id"`
+	Name               string           `json:"name"`
+	AuthorIDs          []int64          `json:"authorIds"`
+	AlbumID            int64            `json:"albumId"`
+	TrackNumber        int              `json:"trackNumber"`
+	AudioFilePath      string           `json:"audioFilePath"`
+	IsLyricsApplicable bool             `json:"isLyricsApplicable"`
+	AdditionalInfo     []additionalInfo `json:"additionalInfo"`
+	SourceMetadata     []sourceMetadata `json:"sourceMetadata"`
+	CreatedAt          time.Time        `json:"createdAt"`
+	PublicationStatus  string           `json:"publicationStatus"`
+	RequestedByUserID  *int64           `json:"requestedByUserId,omitempty"`
+}
+
+// Historic track snapshots (including unavailable playlist tracks) predate
+// lyrics applicability. Missing fields mean lyrics are applicable.
+func (t *track) UnmarshalJSON(raw []byte) error {
+	type trackJSON track
+	decoded := trackJSON{IsLyricsApplicable: true}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*t = track(decoded)
+	return nil
 }
 
 type lyrics struct {
@@ -203,13 +216,14 @@ type playlist struct {
 }
 
 type upsertTrackRequest struct {
-	Name           string           `json:"name"`
-	AuthorIDs      []int64          `json:"authorIds"`
-	AlbumID        int64            `json:"albumId"`
-	TrackNumber    int              `json:"trackNumber"`
-	AudioFilePath  string           `json:"audioFilePath"`
-	AdditionalInfo []additionalInfo `json:"additionalInfo"`
-	SourceMetadata []sourceMetadata `json:"sourceMetadata"`
+	Name               string           `json:"name"`
+	AuthorIDs          []int64          `json:"authorIds"`
+	AlbumID            int64            `json:"albumId"`
+	TrackNumber        int              `json:"trackNumber"`
+	AudioFilePath      string           `json:"audioFilePath"`
+	IsLyricsApplicable *bool            `json:"isLyricsApplicable,omitempty"`
+	AdditionalInfo     []additionalInfo `json:"additionalInfo"`
+	SourceMetadata     []sourceMetadata `json:"sourceMetadata"`
 }
 
 type upsertPlaylistRequest struct {
@@ -357,6 +371,7 @@ type trackResponse struct {
 	TrackNumber         *int             `json:"trackNumber"`
 	CoverImagePath      string           `json:"coverImagePath,omitempty"`
 	AudioFilePath       string           `json:"audioFilePath"`
+	IsLyricsApplicable  bool             `json:"isLyricsApplicable"`
 	AdditionalInfo      []additionalInfo `json:"additionalInfo"`
 	SourceMetadata      []sourceMetadata `json:"sourceMetadata"`
 	Genres              []trackGenre     `json:"genres"`
@@ -1578,16 +1593,17 @@ func (s *domainState) create(req upsertTrackRequest) (track, error) {
 		return track{}, err
 	}
 	t := track{
-		ID:                id,
-		Name:              strings.TrimSpace(req.Name),
-		AuthorIDs:         normalizeAuthorIDs(req.AuthorIDs),
-		AlbumID:           req.AlbumID,
-		TrackNumber:       req.TrackNumber,
-		AudioFilePath:     normalizeAudioFilePath(req.AudioFilePath),
-		AdditionalInfo:    normalizeAdditionalInfo(req.AdditionalInfo),
-		SourceMetadata:    normalizeSourceMetadata(req.SourceMetadata),
-		CreatedAt:         time.Now().UTC(),
-		PublicationStatus: catalogPublicationPublished,
+		ID:                 id,
+		Name:               strings.TrimSpace(req.Name),
+		AuthorIDs:          normalizeAuthorIDs(req.AuthorIDs),
+		AlbumID:            req.AlbumID,
+		TrackNumber:        req.TrackNumber,
+		AudioFilePath:      normalizeAudioFilePath(req.AudioFilePath),
+		IsLyricsApplicable: resolveLyricsApplicability(true, req.IsLyricsApplicable, false),
+		AdditionalInfo:     normalizeAdditionalInfo(req.AdditionalInfo),
+		SourceMetadata:     normalizeSourceMetadata(req.SourceMetadata),
+		CreatedAt:          time.Now().UTC(),
+		PublicationStatus:  catalogPublicationPublished,
 	}
 	if err := s.validateTrackLocked(t); err != nil {
 		return track{}, err
@@ -1619,20 +1635,30 @@ func (s *domainState) update(id int64, req upsertTrackRequest) (track, bool, err
 	}
 
 	updated := track{
-		ID:                id,
-		Name:              strings.TrimSpace(req.Name),
-		AuthorIDs:         normalizeAuthorIDs(req.AuthorIDs),
-		AlbumID:           req.AlbumID,
-		TrackNumber:       req.TrackNumber,
-		AudioFilePath:     normalizeAudioFilePath(req.AudioFilePath),
-		AdditionalInfo:    normalizeAdditionalInfo(req.AdditionalInfo),
-		SourceMetadata:    normalizeSourceMetadata(req.SourceMetadata),
-		CreatedAt:         current.CreatedAt,
-		PublicationStatus: current.PublicationStatus,
-		RequestedByUserID: current.RequestedByUserID,
+		ID:                 id,
+		Name:               strings.TrimSpace(req.Name),
+		AuthorIDs:          normalizeAuthorIDs(req.AuthorIDs),
+		AlbumID:            req.AlbumID,
+		TrackNumber:        req.TrackNumber,
+		AudioFilePath:      normalizeAudioFilePath(req.AudioFilePath),
+		IsLyricsApplicable: resolveLyricsApplicability(current.IsLyricsApplicable, req.IsLyricsApplicable, normalizeAudioFilePath(req.AudioFilePath) != current.AudioFilePath),
+		AdditionalInfo:     normalizeAdditionalInfo(req.AdditionalInfo),
+		SourceMetadata:     normalizeSourceMetadata(req.SourceMetadata),
+		CreatedAt:          current.CreatedAt,
+		PublicationStatus:  current.PublicationStatus,
+		RequestedByUserID:  current.RequestedByUserID,
 	}
 	if err := s.validateTrackLocked(updated); err != nil {
 		return track{}, true, err
+	}
+	if !updated.IsLyricsApplicable {
+		_, hasLyrics, err := s.repositories.lyrics.FindByTrackID(s.ctx, id)
+		if err != nil {
+			return track{}, true, err
+		}
+		if err := validateLyricsApplicability(updated.IsLyricsApplicable, hasLyrics); err != nil {
+			return track{}, true, fmt.Errorf("%w: %w", errInvalidTrack, err)
+		}
 	}
 
 	s.tracks[id] = updated
@@ -5970,10 +5996,11 @@ func (s *domainState) buildPlaylistTrackResponseLocked(item playlistTrack, favor
 		return s.toTrackResponseLocked(*item.UnavailableTrack, isFavorite, isDisliked, false)
 	}
 	return trackResponse{
-		ID:          item.TrackID,
-		Genres:      []trackGenre{},
-		IsFavorite:  false,
-		IsAvailable: false,
+		ID:                 item.TrackID,
+		IsLyricsApplicable: true,
+		Genres:             []trackGenre{},
+		IsFavorite:         false,
+		IsAvailable:        false,
 	}
 }
 
@@ -6326,21 +6353,22 @@ func reorderPlaylistTrackItems(items []playlistTrack, trackIDs []int64) []playli
 
 func toTrackResponse(t track, isFavorite, isAvailable bool) trackResponse {
 	return trackResponse{
-		ID:                t.ID,
-		Name:              t.Name,
-		AuthorIDs:         append([]int64(nil), t.AuthorIDs...),
-		AlbumID:           t.AlbumID,
-		TrackNumber:       knownTrackNumber(t.TrackNumber),
-		AudioFilePath:     normalizeAudioFilePath(t.AudioFilePath),
-		AdditionalInfo:    normalizeAdditionalInfo(t.AdditionalInfo),
-		SourceMetadata:    normalizeSourceMetadata(t.SourceMetadata),
-		Genres:            []trackGenre{},
-		CreatedAt:         t.CreatedAt,
-		IsFavorite:        isFavorite,
-		IsDisliked:        false,
-		IsAvailable:       isAvailable,
-		PublicationStatus: normalizePublicationStatus(t.PublicationStatus),
-		RequestedByUserID: t.RequestedByUserID,
+		ID:                 t.ID,
+		Name:               t.Name,
+		AuthorIDs:          append([]int64(nil), t.AuthorIDs...),
+		AlbumID:            t.AlbumID,
+		TrackNumber:        knownTrackNumber(t.TrackNumber),
+		AudioFilePath:      normalizeAudioFilePath(t.AudioFilePath),
+		IsLyricsApplicable: t.IsLyricsApplicable,
+		AdditionalInfo:     normalizeAdditionalInfo(t.AdditionalInfo),
+		SourceMetadata:     normalizeSourceMetadata(t.SourceMetadata),
+		Genres:             []trackGenre{},
+		CreatedAt:          t.CreatedAt,
+		IsFavorite:         isFavorite,
+		IsDisliked:         false,
+		IsAvailable:        isAvailable,
+		PublicationStatus:  normalizePublicationStatus(t.PublicationStatus),
+		RequestedByUserID:  t.RequestedByUserID,
 	}
 }
 

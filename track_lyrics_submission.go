@@ -116,6 +116,9 @@ func (s *trackStore) createTrackLyricsSubmission(userID int64, req createTrackLy
 		if err != nil {
 			return err
 		}
+		if err := validateLyricsApplicability(target.IsLyricsApplicable, true); err != nil {
+			return err
+		}
 		owned, err := repos.submissions.ListSubmissionsByRequester(ctx, userID)
 		if err != nil {
 			return err
@@ -181,6 +184,9 @@ func (s *trackStore) updateTrackLyricsSubmission(userID, id int64, req updateTra
 		if err != nil {
 			return err
 		}
+		if err := validateLyricsApplicability(target.IsLyricsApplicable, true); err != nil {
+			return err
+		}
 		proposal.BaseLyrics, err = currentLyricsResponse(ctx, repos, proposal.TrackID)
 		if err != nil {
 			return err
@@ -209,7 +215,7 @@ func trackLyricsProposalView(ctx context.Context, repos domainRepositories, sub 
 	view.AuthorIDs, view.AlbumID, view.TrackNumber = target.AuthorIDs, target.AlbumID, target.TrackNumber
 	view.Name, view.AudioFilePath = target.Name, target.AudioFilePath
 	current, err := currentLyricsResponse(ctx, repos, proposal.TrackID)
-	view.IsOutdated = !reflect.DeepEqual(current, proposal.BaseLyrics) || target.AudioFilePath != proposal.AudioFilePath
+	view.IsOutdated = !target.IsLyricsApplicable || !reflect.DeepEqual(current, proposal.BaseLyrics) || target.AudioFilePath != proposal.AudioFilePath
 	return view, err
 }
 

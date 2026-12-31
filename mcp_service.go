@@ -336,7 +336,7 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		}
 		return map[string]any{"actingUserId": userID, "permissions": codes, "configurationVersion": settings.Version, "workflowGuidance": settings.WorkflowGuidance, "uploadGuidance": settings.UploadGuidance,
 			"uploads": map[string]any{"endpoint": s.publicBaseURL + "/api/mcp/uploads", "method": "POST", "authentication": "Authorization: Bearer <MCP credential>; reuse your configured MCP connection credential", "contentType": "multipart/form-data", "fileField": "file", "kindField": "kind", "idempotencyHeader": "Idempotency-Key", "kinds": []string{"audio", "author_photo", "album_cover"}, "maxAudioBytes": maxSongUploadSize, "maxImageBytes": maxSubmissionImageSize, "maxImageDimension": maxSubmissionImageDimension, "maxAuthorPhotos": maxSubmissionAuthorPhotos, "audioFormats": []string{"mp3"}, "imageFormats": []string{"jpeg", "png", "gif"}, "example": "curl --fail-with-body -H \"Authorization: Bearer $MCP_ACCESS_TOKEN\" -H \"Idempotency-Key: <stable-upload-request-id>\" -F kind=audio -F file=@./track.mp3 <server-base-url>/api/mcp/uploads"},
-			"rules":   []string{"Only owned submissions may be read or changed.", "Only changes_requested submissions can be edited or resubmitted.", "Use submissionId for workflow tools and entityId for authorIds/albumId.", "Authors and albums must be approved before track approval; correct dependency feedback before resubmitting tracks.", "submit_author, submit_album, and submit_track approve valid new entries immediately with catalog_submissions.auto_approve and approved dependencies. If a valid dependency is pending, the new entry enters normal review and the response lists its dependencies.", "Updates are patches: omitted fields are preserved. Use [] to clear photoUploadTokens/additionalInfo/sourceMetadata; use null to clear coverUploadToken. Required names and references cannot be cleared.", "Use the same requestId and exact payload after a timeout. Use a new requestId for changed work. Receipts persist without automatic expiry.", "expectedRevision must match current submission details. Refresh context at session start and after permission/configuration errors.", "reorder_album_tracks requires albums.reorder_tracks, publicationStatus published, complete visible membership, and the current orderRevision. It cannot repair pending albums.", "submit_album_track_order proposes a complete order for an approved album without changing it until review approval. Use albums.submit_track_order permission; direct reorder permission is not needed. Refresh stale proposals through changes_requested updates before resubmitting.", "submit_track accepts optional lyrics using the existing plain/synced format. submit_track_lyrics proposes lyrics for a published track; published lyrics change only after approval. Omitted lyrics are preserved on updates.", "Use submit_author_update, submit_album_update, and submit_track_update to edit approved entries. These tools apply valid updates immediately when the acting user has catalog_submissions.auto_approve; otherwise the current version stays live during review. Treat the returned status as authoritative.", "For changes_requested on an update proposal, use its matching update tool. Inspect before/after/current before refreshBaseline=true. Upload replacement files first; pass lyrics=null to remove track lyrics.", "Review approval, rejection, and settings changes are not MCP tools."}}, nil
+			"rules":   []string{"Only owned submissions may be read or changed.", "Only changes_requested submissions can be edited or resubmitted.", "Use submissionId for workflow tools and entityId for authorIds/albumId.", "Authors and albums must be approved before track approval; correct dependency feedback before resubmitting tracks.", "submit_author, submit_album, and submit_track approve valid new entries immediately with catalog_submissions.auto_approve and approved dependencies. If a valid dependency is pending, the new entry enters normal review and the response lists its dependencies.", "Updates are patches: omitted fields are preserved. Use [] to clear photoUploadTokens/additionalInfo/sourceMetadata; use null to clear coverUploadToken. Required names and references cannot be cleared.", "Use the same requestId and exact payload after a timeout. Use a new requestId for changed work. Receipts persist without automatic expiry.", "expectedRevision must match current submission details. Refresh context at session start and after permission/configuration errors.", "reorder_album_tracks requires albums.reorder_tracks, publicationStatus published, complete visible membership, and the current orderRevision. It cannot repair pending albums.", "submit_album_track_order proposes a complete order for an approved album without changing it until review approval. Use albums.submit_track_order permission; direct reorder permission is not needed. Refresh stale proposals through changes_requested updates before resubmitting.", "submit_track accepts optional lyrics using the existing plain/synced format. submit_track_lyrics proposes lyrics for a published track; published lyrics change only after approval. Omitted lyrics are preserved on updates.", "Set isLyricsApplicable=false only with reliable evidence that lyrics are not applicable; a failed search is not sufficient. Use submit_track_update for classification of published tracks; it cannot be false while lyrics exist. Audio replacement resets applicability to true unless explicitly confirmed. The missing lyrics list excludes inapplicable tracks by default.", "Use submit_author_update, submit_album_update, and submit_track_update to edit approved entries. These tools apply valid updates immediately when the acting user has catalog_submissions.auto_approve; otherwise the current version stays live during review. Treat the returned status as authoritative.", "For changes_requested on an update proposal, use its matching update tool. Inspect before/after/current before refreshBaseline=true. Upload replacement files first; pass lyrics=null to remove track lyrics.", "Review approval, rejection, and settings changes are not MCP tools."}}, nil
 	case "get_submission":
 		return s.submission(ctx, repos, userID, argID(args, "submissionId"))
 	case "list_submissions":
@@ -396,6 +396,14 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 			}
 			excludePending = *value
 		}
+		lyricsApplicableOnly := true
+		if raw, ok := args["lyricsApplicableOnly"]; ok {
+			var value *bool
+			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+				return nil, mcpInvalid("lyricsApplicableOnly", "expected a boolean")
+			}
+			lyricsApplicableOnly = *value
+		}
 		after := argID(args, "afterTrackId")
 		if _, ok := args["afterTrackId"]; ok && after < 1 {
 			return nil, mcpInvalid("afterTrackId", "expected a positive track ID")
@@ -409,7 +417,7 @@ func (s *mcpService) read(ctx context.Context, repos domainRepositories, userID 
 		}
 		return repos.mcp.ListTracksMissingLyrics(ctx, missingLyricsFilter{
 			Status: status, AuthorID: authorID, AlbumID: albumID,
-			ExcludePending: excludePending, AfterTrackID: after, Limit: int(limit),
+			ExcludePending: excludePending, LyricsApplicableOnly: lyricsApplicableOnly, AfterTrackID: after, Limit: int(limit),
 		})
 	case "search_catalog":
 		var input struct {
@@ -805,6 +813,16 @@ func (s *mcpService) mutate(ctx context.Context, repos domainRepositories, store
 		payload[key] = value
 	}
 	if kind == "track" {
+		if raw, supplied := argsCopy["isLyricsApplicable"]; supplied {
+			var value *bool
+			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+				return catalogSubmissionResponse{}, mcpInvalid("isLyricsApplicable", "expected a boolean")
+			}
+		} else {
+			// The domain preserves the existing flag, except when new audio
+			// is supplied. Do not copy it from the patch baseline.
+			delete(payload, "isLyricsApplicable")
+		}
 		if _, supplied := argsCopy["trackNumber"]; !supplied && isCreate {
 			return catalogSubmissionResponse{}, mcpInvalid("trackNumber", "A positive track number is required; numbers may contain gaps.")
 		}
@@ -889,13 +907,13 @@ func (s *mcpService) mutate(ctx context.Context, repos domainRepositories, store
 	case "track":
 		if isCreate {
 			var request createTrackSubmissionRequest
-			err = decodeMCPArguments(encodeFields("name", "authorIds", "albumId", "trackNumber", "audioUploadToken", "additionalInfo", "sourceMetadata", "lyrics"), &request)
+			err = decodeMCPArguments(encodeFields("name", "authorIds", "albumId", "trackNumber", "audioUploadToken", "additionalInfo", "sourceMetadata", "lyrics", "isLyricsApplicable"), &request)
 			if err == nil {
 				result, err = store.createTrackSubmission(userID, request)
 			}
 		} else {
 			var request updateTrackSubmissionRequest
-			err = decodeMCPArguments(encodeFields("name", "authorIds", "albumId", "trackNumber", "audioUploadToken", "additionalInfo", "sourceMetadata", "lyrics"), &request)
+			err = decodeMCPArguments(encodeFields("name", "authorIds", "albumId", "trackNumber", "audioUploadToken", "additionalInfo", "sourceMetadata", "lyrics", "isLyricsApplicable"), &request)
 			if err == nil {
 				result, err = store.updateTrackSubmission(userID, existing.EntityID, request)
 			}

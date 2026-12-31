@@ -38,7 +38,32 @@ func defaultSchemaMigrations() []schemaMigration {
 		{version: 18, name: "MCP catalog submission auto-approval description", apply: migrateCatalogAutoApprovalDescription},
 		{version: 19, name: "server privacy policies and listener acceptance", apply: migratePrivacyPolicies},
 		{version: 20, name: "versioned track genre analyses", apply: migrateTrackGenres},
+		{version: 21, name: "track lyrics applicability", apply: migrateTrackLyricsApplicability},
 	}
+}
+
+func migrateTrackLyricsApplicability(ctx context.Context, tx *sql.Tx) error {
+	statements := []string{
+		`ALTER TABLE tracks ADD COLUMN is_lyrics_applicable INTEGER NOT NULL DEFAULT 1 CHECK (is_lyrics_applicable IN (0, 1))`,
+		`CREATE TRIGGER tracks_require_lyrics_applicability
+		 BEFORE UPDATE OF is_lyrics_applicable ON tracks
+		 WHEN NEW.is_lyrics_applicable = 0 AND EXISTS (SELECT 1 FROM lyrics WHERE track_id = NEW.id)
+		 BEGIN SELECT RAISE(ABORT, 'lyrics require isLyricsApplicable=true'); END`,
+		`CREATE TRIGGER lyrics_require_applicable_track_insert
+		 BEFORE INSERT ON lyrics
+		 WHEN EXISTS (SELECT 1 FROM tracks WHERE id = NEW.track_id AND is_lyrics_applicable = 0)
+		 BEGIN SELECT RAISE(ABORT, 'lyrics require isLyricsApplicable=true'); END`,
+		`CREATE TRIGGER lyrics_require_applicable_track_update
+		 BEFORE UPDATE ON lyrics
+		 WHEN EXISTS (SELECT 1 FROM tracks WHERE id = NEW.track_id AND is_lyrics_applicable = 0)
+		 BEGIN SELECT RAISE(ABORT, 'lyrics require isLyricsApplicable=true'); END`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrateRejectedCatalogDependencies(ctx context.Context, tx *sql.Tx) error {

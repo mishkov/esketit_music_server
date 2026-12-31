@@ -236,12 +236,13 @@ func (r *sqliteRepositories) MCPAuthorReferenced(ctx context.Context, id int64) 
 }
 
 type missingLyricsTrack struct {
-	TrackID      int64           `json:"trackId"`
-	Name         string          `json:"name"`
-	TrackNumber  int             `json:"trackNumber"`
-	Authors      json.RawMessage `json:"authors"`
-	Album        json.RawMessage `json:"album"`
-	LyricsStatus string          `json:"lyricsStatus"`
+	TrackID            int64           `json:"trackId"`
+	Name               string          `json:"name"`
+	TrackNumber        int             `json:"trackNumber"`
+	Authors            json.RawMessage `json:"authors"`
+	Album              json.RawMessage `json:"album"`
+	LyricsStatus       string          `json:"lyricsStatus"`
+	IsLyricsApplicable bool            `json:"isLyricsApplicable"`
 }
 
 type missingLyricsPage struct {
@@ -252,12 +253,13 @@ type missingLyricsPage struct {
 }
 
 type missingLyricsFilter struct {
-	Status         string
-	AuthorID       int64
-	AlbumID        int64
-	ExcludePending bool
-	AfterTrackID   int64
-	Limit          int
+	Status               string
+	AuthorID             int64
+	AlbumID              int64
+	ExcludePending       bool
+	LyricsApplicableOnly bool
+	AfterTrackID         int64
+	Limit                int
 }
 
 func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter missingLyricsFilter) (page missingLyricsPage, returnErr error) {
@@ -267,6 +269,9 @@ func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter
  ((l.track_id IS NULL AND ? IN ('none','not_synced')) OR
  (l.type='plain' AND ? IN ('plain','not_synced')))`
 	args := []any{filter.Status, filter.Status}
+	if filter.LyricsApplicableOnly {
+		matches += ` AND t.is_lyrics_applicable=1`
+	}
 	if filter.AuthorID != 0 {
 		matches += ` AND EXISTS (SELECT 1 FROM json_each(t.author_ids_json) WHERE CAST(value AS INTEGER)=?)`
 		args = append(args, filter.AuthorID)
@@ -283,7 +288,7 @@ func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter
 			WHERE s.status IN (?, ?) AND
 			(s.entity_type=? OR (s.entity_type=? AND EXISTS (
 				SELECT 1 FROM json_each(s.snapshot_json, '$.changedFields')
-				WHERE value IN ('lyrics', 'audioFilePath')
+				WHERE value IN ('lyrics', 'audioFilePath', 'isLyricsApplicable')
 			)))
 		)`
 		args = append(args, catalogSubmissionStatusPendingReview, catalogSubmissionStatusChangesRequested,
@@ -295,7 +300,7 @@ func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter
 	rows, err := r.q.QueryContext(ctx, `SELECT t.id,t.name,t.track_number,
  (SELECT json_group_array(json_object('id',ar.id,'name',ar.current_name) ORDER BY ids.key)
  FROM json_each(t.author_ids_json) ids JOIN authors ar ON ar.id=ids.value),
- json_object('id',a.id,'title',a.title),coalesce(l.type,'none')`+matches+`
+ json_object('id',a.id,'title',a.title),coalesce(l.type,'none'),t.is_lyrics_applicable`+matches+`
  AND t.id>? ORDER BY t.id LIMIT ?`, append(args, filter.AfterTrackID, filter.Limit+1)...)
 	if err != nil {
 		return page, translateSQLiteError(err)
@@ -310,7 +315,7 @@ func (r *sqliteRepositories) ListTracksMissingLyrics(ctx context.Context, filter
 		}
 		var item missingLyricsTrack
 		var authors, album []byte
-		if err := rows.Scan(&item.TrackID, &item.Name, &item.TrackNumber, &authors, &album, &item.LyricsStatus); err != nil {
+		if err := rows.Scan(&item.TrackID, &item.Name, &item.TrackNumber, &authors, &album, &item.LyricsStatus, &item.IsLyricsApplicable); err != nil {
 			return page, translateSQLiteError(err)
 		}
 		item.Authors, item.Album = authors, album

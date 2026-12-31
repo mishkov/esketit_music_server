@@ -38,7 +38,7 @@ limits. Every result supplies `structuredContent` and the equivalent text:
 | Tool | Contract |
 | --- | --- |
 | `get_context` | No arguments. Identity, permission codes, configurationVersion, editable guidance, generated upload contract, and enforced workflow rules. |
-| `list_tracks_missing_lyrics` | Required `lyricsStatus` selects approved tracks with no lyrics (`none`), plain lyrics only (`plain`), or either (`not_synced`). Optional `authorId`, `albumId`, `excludePending` (defaults to true), `afterTrackId`, and `limit` (defaults to 25, range 1–100). |
+| `list_tracks_missing_lyrics` | Required `lyricsStatus` selects approved tracks with no lyrics (`none`), plain lyrics only (`plain`), or either (`not_synced`). Optional `authorId`, `albumId`, `excludePending` and `lyricsApplicableOnly` (both default to true), `afterTrackId`, and `limit` (defaults to 25, range 1–100). |
 | `search_catalog` | query; optional entityType/page/pageSize. Published and owned pending authors/albums/tracks, case-insensitive substring matching. No automatic fuzzy identity decisions. |
 | `get_catalog_item` | entityType + entityId. Visible metadata and relationship IDs. Albums include trackIds and orderRevision from one snapshot; invisible pending tracks are excluded. |
 | `list_submissions` | Optional status/entityType/updatedSince/page/pageSize. Full owned records, feedback, revision, dependencies and allowedActions, including terminal submissions. |
@@ -271,18 +271,49 @@ to that author (including collaborations), or `albumId` to include only tracks
 in that album. With both filters, tracks must match both. Omit both to search
 the entire library. A filter with no matching tracks returns an empty list.
 Each item includes trackId, name, trackNumber, ordered authors (id and name),
-album (id and title), and the actual lyricsStatus (none or plain). Only published
+album (id and title), isLyricsApplicable, and the actual lyricsStatus (none or plain). Only published
 lyrics count. No lyrics text is returned.
 By default, tracks with a `pending_review` or `changes_requested` lyrics proposal,
-or a track update proposal that changes lyrics or audio, are excluded across all
-requesters. Metadata-only track updates and terminal proposals (`approved`,
+or a track update proposal that changes lyrics, audio or lyrics applicability,
+are excluded across all requesters. Metadata-only track updates and terminal proposals (`approved`,
 `rejected`, `cancelled`) do not exclude tracks. Set `excludePending: false`
 to include tracks with active proposals according to their published lyrics status.
 Pending and other unpublished tracks remain excluded regardless of this setting.
+Tracks with `isLyricsApplicable: false` are excluded by default. Set
+`lyricsApplicableOnly: false` to include them in an audit of published tracks.
 While hasMore is true, pass nextAfterTrackId as afterTrackId with the same filter.
 IDs increase across pages even when earlier tracks gain lyrics. totalItems counts
 all current matches before applying the cursor. Restart without a cursor to pick
 up newly eligible lower IDs.
+
+## Lyrics applicability
+
+`isLyricsApplicable` is a boolean recording property. It defaults to true for
+existing and new tracks, including tracks whose lyrics have not been researched.
+Set false only when reliable evidence confirms that meaningful lyrics are not
+applicable to this recording (for example instrumental music or recordings
+with only occasional vocal samples). A failed lyrics search does not justify
+setting it false. Agents remain responsible for research and unsuccessful
+search history.
+
+Supply the optional field in `submit_track`, `update_track_submission`,
+`submit_track_update` or `update_track_update_submission`. For a published
+track, use the normal update workflow, e.g.:
+
+```json
+{"requestId":"classify-123","trackId":123,"isLyricsApplicable":false,"reason":"Confirmed recording has no applicable lyrics."}
+```
+
+The existing review and auto-approval policy applies. The field is returned in
+track reads and proposal snapshots. Omitted metadata edits preserve it. New
+or changed audio replacements reset it to true unless explicitly supplied.
+Changing or withdrawing a proposed audio replacement also resets the flag
+unless explicitly supplied. Tracks marked false cannot contain lyrics.
+Standalone lyrics submissions and direct lyrics writes for such tracks are
+rejected. For a published track that already contains lyrics, use an explicit
+`lyrics: null` together with `isLyricsApplicable: false` in a track update
+to remove lyrics and change classification atomically. Use
+`isLyricsApplicable: true` to restore eligibility or add lyrics again.
 
 ## Synced lyrics and published-track corrections
 
@@ -367,12 +398,13 @@ the update is approved. Playlists keep the same track ID.
 
 Search and inspect the track first. Supply `trackId` and any changed fields:
 `name`, `authorIds`, `albumId`, `trackNumber`, `additionalInfo`,
-`sourceMetadata`, `lyrics` or `audioUploadToken`. Identity, creation time and
+`sourceMetadata`, `isLyricsApplicable`, `lyrics` or `audioUploadToken`. Identity, creation time and
 publication/review state are immutable. Changing albums requires an explicit
 destination number; occupied numbers are rejected. Retain original source
 identifiers when adding replacement provenance.
 
-Omitted fields are preserved. Empty metadata arrays clear those lists.
+Omitted fields are preserved, except changing the audio resets isLyricsApplicable
+to true unless explicitly supplied. Empty metadata arrays clear those lists.
 `lyrics: null` removes lyrics. Upload replacement audio to
 `POST /api/mcp/uploads` first and pass its owned unused token; remote URLs and
 file paths are not accepted. An empty `audioUploadToken` on a correction
