@@ -78,10 +78,32 @@ func loadGenreAnalysis(store *trackStore) (*genreAnalysis, error) {
 	if len(revision) > 128 {
 		return nil, errors.New("GENRE_ANALYSIS_REVISION must contain at most 128 bytes")
 	}
+	limits := genreAudioLimits{maxBytes: 32 << 20, maxSeconds: 600}
+	for _, setting := range []struct {
+		name             string
+		minimum, maximum int64
+		apply            func(int64)
+	}{
+		{"GENRE_MAX_INPUT_BYTES", 1, 256 << 20, func(value int64) { limits.maxBytes = value }},
+		{"GENRE_MAX_AUDIO_SECONDS", 3, 3600, func(value int64) { limits.maxSeconds = float64(value) }},
+	} {
+		if raw := strings.TrimSpace(os.Getenv(setting.name)); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || value < setting.minimum || value > setting.maximum {
+				return nil, fmt.Errorf("%s must be an integer from %d to %d", setting.name, setting.minimum, setting.maximum)
+			}
+			setting.apply(value)
+		}
+	}
+	ffprobe := strings.TrimSpace(os.Getenv("FFPROBE_BINARY"))
+	if ffprobe == "" {
+		ffprobe = "ffprobe"
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	return &genreAnalysis{
-		store: store, interval: interval, revision: revision,
+		store: store, interval: interval, revision: revision, limits: limits,
+		media: ffmpegGenreAudio{ffmpeg: audioFFmpegBinary(), ffprobe: ffprobe},
 		detector: genreDetector{origin: u, token: token, client: &http.Client{
 			Transport: transport, Timeout: 135 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

@@ -25,6 +25,8 @@ type genreAnalysis struct {
 	detector genreDetector
 	interval time.Duration
 	revision string
+	limits   genreAudioLimits
+	media    genreAudioProcessor
 }
 
 func (a *genreAnalysis) run(ctx context.Context) {
@@ -122,8 +124,19 @@ func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget,
 	if info.Size() == 0 {
 		return a.recordFailure(ctx, key, "empty_audio", false)
 	}
-	result, err := a.detector.detect(ctx, io.NewSectionReader(file, 0, info.Size()), info.Size(), model)
+	result, err := a.detectTrackAudio(ctx, file, info.Size(), model)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		switch {
+		case errors.Is(err, errGenreInvalidMedia):
+			return a.recordFailure(ctx, key, errGenreInvalidMedia.Error(), false)
+		case errors.Is(err, errGenreMediaLimits):
+			return a.recordFailure(ctx, key, errGenreMediaLimits.Error(), false)
+		case errors.Is(err, errGenreMediaTimeout):
+			return a.recordFailure(ctx, key, errGenreMediaTimeout.Error(), true)
+		}
 		var failure *genreDetectorError
 		if errors.As(err, &failure) {
 			switch failure.status {
@@ -136,6 +149,9 @@ func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget,
 		return err
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	current, err := os.Lstat(file.Name())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -160,7 +176,60 @@ func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget,
 	return nil
 }
 
+// A track has exactly one persisted vector, whether it was sent unchanged or
+// analyzed through five independently prepared, sequential detector requests.
+func (a *genreAnalysis) detectTrackAudio(ctx context.Context, file *os.File, size int64, model string) (detectorGenreResult, error) {
+	probeContext, cancel := context.WithTimeout(ctx, genreMediaTimeout)
+	info, err := a.media.probe(probeContext, file)
+	cancel()
+	if err != nil {
+		return detectorGenreResult{}, genreMediaContextError(ctx, err)
+	}
+	if !validGenreDuration(info.duration) {
+		return detectorGenreResult{}, errGenreInvalidMedia
+	}
+	if size <= a.limits.maxBytes && info.duration <= a.limits.maxSeconds {
+		return a.detector.detect(ctx, io.NewSectionReader(file, 0, size), size, model)
+	}
+
+	directory, err := os.MkdirTemp("", "esketit-genre-*")
+	if err != nil {
+		return detectorGenreResult{}, fmt.Errorf("create genre segment directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(directory); err != nil {
+			captureSentryError(ctx, fmt.Errorf("remove genre segment directory: %w", err), "genre_analysis", "genre.audio.cleanup")
+			log.Print("failed to clean up genre audio segment directory")
+		}
+	}()
+	output := filepath.Join(directory, "segment")
+	var aggregate genreScoreAggregate
+	for index := 0; index < genreSegmentCount; index++ {
+		segment, size, duration, err := a.prepareGenreSegment(ctx, file, info, output, index)
+		if err != nil {
+			return detectorGenreResult{}, err
+		}
+		result, err := func() (detectorGenreResult, error) {
+			defer segment.Close()
+			return a.detector.detect(ctx, io.NewSectionReader(segment, 0, size), size, model)
+		}()
+		if err != nil {
+			return detectorGenreResult{}, err
+		}
+		if ctx.Err() != nil {
+			return detectorGenreResult{}, ctx.Err()
+		}
+		if err := aggregate.add(result, duration); err != nil {
+			return detectorGenreResult{}, err
+		}
+	}
+	return aggregate.result()
+}
+
 func (a *genreAnalysis) recordFailure(ctx context.Context, key trackGenreAnalysisKey, reason string, retry bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	var nextAttempt *time.Time
 	if retry {
 		when := time.Now().Add(genreTrackRetry)

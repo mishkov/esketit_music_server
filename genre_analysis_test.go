@@ -21,12 +21,37 @@ func (f genreTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return f(req)
 }
 
+// These existing worker tests use small marker files to identify requests.
+// Real probing/extraction is exercised separately with generated audio fixtures.
+type genreTestMedia struct {
+	probeFunc   func(context.Context, *os.File) (genreAudioInfo, error)
+	extractFunc func(context.Context, *os.File, genreAudioInfo, genreAudioWindow, string, int64, bool) error
+}
+
+func (m genreTestMedia) probe(ctx context.Context, file *os.File) (genreAudioInfo, error) {
+	if m.probeFunc != nil {
+		return m.probeFunc(ctx, file)
+	}
+	return genreAudioInfo{duration: 10, codec: "mp3"}, nil
+}
+
+func (m genreTestMedia) measureSegment(ctx context.Context, file *os.File, _ float64) (float64, error) {
+	info, err := m.probe(ctx, file)
+	return info.duration, err
+}
+
+func (m genreTestMedia) extract(ctx context.Context, file *os.File, info genreAudioInfo, window genreAudioWindow, output string, maxBytes int64, fallback bool) error {
+	return m.extractFunc(ctx, file, info, window, output, maxBytes, fallback)
+}
+
 func newGenreTestAnalysis(t *testing.T, store *trackStore, reply func(string) (*http.Response, error)) *genreAnalysis {
 	t.Helper()
 	t.Setenv("GENRE_SERVICE_URL", "http://detector:8080")
 	t.Setenv("GENRE_SERVICE_TOKEN", "test-token")
 	t.Setenv("GENRE_SCAN_INTERVAL", "30s")
 	t.Setenv("GENRE_ANALYSIS_REVISION", "test-revision")
+	t.Setenv("GENRE_MAX_INPUT_BYTES", "")
+	t.Setenv("GENRE_MAX_AUDIO_SECONDS", "")
 
 	analysis, err := loadGenreAnalysis(store)
 	if err != nil {
@@ -36,6 +61,7 @@ func newGenreTestAnalysis(t *testing.T, store *trackStore, reply func(string) (*
 		t.Fatalf("scan interval = %s", analysis.interval)
 	}
 	store.genreAnalysisRevision = analysis.revision
+	analysis.media = genreTestMedia{}
 	analysis.detector.client.Transport = genreTestTransport(func(req *http.Request) (*http.Response, error) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/healthz":
