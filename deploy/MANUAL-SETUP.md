@@ -63,6 +63,7 @@ uses the VPS's Python 3. [yt-dlp installation](https://github.com/yt-dlp/yt-dlp/
 /usr/local/bin/yt-dlp --version
 /usr/local/bin/deno --version
 /usr/bin/ffmpeg -version | head -n 1
+/usr/bin/ffprobe -version | head -n 1
 ```
 
 Install Go 1.26 or newer. Set the filename and SHA-256 checksum below from the
@@ -294,7 +295,8 @@ sudo journalctl -u caddy -n 60 --no-pager
   `/etc/esketit_music_server/server.env`, then restart the main server.
   Use the detector's loopback address for a native same-host install, or a
   private HTTPS origin for a separate host. See [Add-ons](../README.md#add-ons)
-  for scheduling and backfill settings.
+  for scheduling and backfill settings, and the [genre analysis runbook](GENRE-ANALYSIS.md)
+  for sampling limits and selective retry instructions.
 
 ## Update an existing instance
 

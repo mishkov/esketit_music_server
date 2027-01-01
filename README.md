@@ -88,6 +88,20 @@ catalog with the same detector model. A change to the model version also
 triggers a backfill. Each scan handles a bounded batch of published tracks
 whose audio is stored locally.
 
+The music server probes the actual first audio stream and file size before
+inference. Tracks within `GENRE_MAX_INPUT_BYTES` (32 MiB by default) and
+`GENRE_MAX_AUDIO_SECONDS` (600 seconds by default) are uploaded unchanged.
+Larger or longer tracks are analyzed through five nonoverlapping, evenly
+spaced windows, with at most 600 seconds of sampled audio in total. The server
+sends one segment at a time and stores the duration-weighted average of all
+400 genre scores only after every segment succeeds. The model version, analysis
+revision and listener API are unchanged. FFmpeg and FFprobe are included in
+the standard Docker image and native `ffmpeg` package.
+
+See the [genre analysis runbook](deploy/GENRE-ANALYSIS.md) for deployment,
+configuration, sampling limitations and selectively retrying terminal
+size/duration failures without invalidating existing analyses.
+
 Playlists, uploads, playback, and Esketit's public health check continue while
 the detector is stopped. Pending tracks resume when the detector returns.
 Listener track responses show the five highest-scoring labels, and
