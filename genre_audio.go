@@ -89,16 +89,72 @@ func runGenreMediaCommand(ctx context.Context, file *os.File, binary string, arg
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.Exited() {
-			for _, reason := range []string{"No space left on device", "Disk quota exceeded", "Input/output error", "Cannot allocate memory", "Permission denied", "Too many open files", "Unknown encoder", "Unknown decoder", "Unrecognized option", "Option not found", "No such file or directory"} {
-				if bytes.Contains(stderr.Bytes(), []byte(reason)) {
-					return nil, errors.New("genre audio tool encountered a local resource or dependency error")
-				}
-			}
-			return nil, errGenreInvalidMedia
+			return nil, classifyGenreMediaExit(stderr.Bytes(), exit.ExitCode())
 		}
 		return nil, fmt.Errorf("run genre audio tool: %w", err)
 	}
 	return output.Bytes(), nil
+}
+
+// Do not send arbitrary FFmpeg diagnostic text: it can contain catalog
+// filenames, tags or other untrusted metadata. Retain the exit code and a
+// fixed diagnostic category so Sentry distinguishes real causes.
+type genreMediaCommandError struct {
+	category string
+	codec    string
+	exitCode int
+	cause    error
+}
+
+func (e *genreMediaCommandError) Error() string {
+	return fmt.Sprintf("%s (media error: %s, exit %d)", e.cause, e.category, e.exitCode)
+}
+func (e *genreMediaCommandError) Unwrap() error { return e.cause }
+
+func classifyGenreMediaExit(stderr []byte, exitCode int) error {
+	cause := errGenreInvalidMedia
+	category := "unclassified_media_error"
+	for _, diagnostic := range []struct {
+		pattern, category string
+		local             bool
+	}{
+		{"No space left on device", "disk_full", true},
+		{"Disk quota exceeded", "disk_quota", true},
+		{"Input/output error", "io_error", true},
+		{"Cannot allocate memory", "out_of_memory", true},
+		{"Permission denied", "permission_denied", true},
+		{"Too many open files", "file_descriptor_limit", true},
+		{"Unknown encoder", "missing_encoder", true},
+		{"Unknown decoder", "missing_decoder", true},
+		{"Unrecognized option", "unsupported_option", true},
+		{"Option not found", "unsupported_option", true},
+		{"No such file or directory", "file_not_found", true},
+		{"not on whitelist", "not_on_whitelist", false},
+		{"Invalid data found", "invalid_data", false},
+		{"Header missing", "missing_header", false},
+		{"Error while decoding", "decode_error", false},
+		{"Error submitting packet", "decode_error", false},
+		{"Invalid argument", "invalid_argument", false},
+	} {
+		if bytes.Contains(stderr, []byte(diagnostic.pattern)) {
+			category = diagnostic.category
+			if diagnostic.local {
+				cause = errors.New("genre audio tool encountered a local resource or dependency error")
+			}
+			break
+		}
+	}
+	// Only recognized codec identifiers are safe to attach to telemetry.
+	var codec string
+	if category == "not_on_whitelist" {
+		for _, candidate := range strings.Split(genreAudioCodecs+",mjpeg,png,h264,hevc,vp8,vp9,av1,opus,vorbis,alac", ",") {
+			if bytes.Contains(stderr, []byte("Codec ("+candidate+") not on whitelist")) {
+				codec = candidate
+				break
+			}
+		}
+	}
+	return &genreMediaCommandError{category: category, codec: codec, exitCode: exitCode, cause: cause}
 }
 
 type genreCommandOutput struct {
@@ -117,17 +173,20 @@ func (w *genreCommandOutput) Write(p []byte) (int, error) {
 	return w.buffer.Write(p)
 }
 
-func genreInputArgs() []string {
+func genreInputArgs(codecs string) []string {
 	return []string{"-max_alloc", "67108864", "-protocol_whitelist", "file", "-format_whitelist", genreAudioFormats,
-		"-codec_whitelist", genreAudioCodecs, "-probesize", "5000000", "-analyzeduration", "5000000", "-threads", "1"}
+		"-codec_whitelist", codecs, "-probesize", "5000000", "-analyzeduration", "5000000", "-threads", "1"}
 }
 
 func (m ffmpegGenreAudio) probe(ctx context.Context, file *os.File) (genreAudioInfo, error) {
-	args := append([]string{"-v", "error"}, genreInputArgs()...)
+	// FFprobe opens attached artwork decoders even with -select_streams a:0.
+	// Permit only the common JPEG/PNG artwork codecs for this bounded probe.
+	// Actual audio codec validation and FFmpeg extraction remain audio-only.
+	args := append([]string{"-v", "error"}, genreInputArgs(genreAudioCodecs+",mjpeg,png")...)
 	args = append(args, "-select_streams", "a:0", "-show_entries", "stream=codec_name,duration,bits_per_raw_sample:format=format_name,duration", "-of", "json", "-i", "/dev/fd/3")
 	output, err := runGenreMediaCommand(ctx, file, m.ffprobe, args...)
 	if err != nil {
-		return genreAudioInfo{}, err
+		return genreAudioInfo{}, genreStage("genre.audio.ffprobe", err)
 	}
 	var result struct {
 		Streams []struct {
@@ -161,7 +220,7 @@ func (m ffmpegGenreAudio) probe(ctx context.Context, file *os.File) (genreAudioI
 	if rawStream || !validGenreDuration(duration) {
 		duration, err = m.packetDuration(ctx, file)
 		if err != nil {
-			return genreAudioInfo{}, err
+			return genreAudioInfo{}, genreStage("genre.audio.packet_duration", err)
 		}
 	}
 	if !validGenreDuration(duration) {
@@ -176,8 +235,8 @@ func validGenreDuration(seconds float64) bool {
 }
 
 func (m ffmpegGenreAudio) packetDuration(ctx context.Context, file *os.File) (float64, error) {
-	args := append([]string{"-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1"}, genreInputArgs()...)
-	args = append(args, "-i", "/dev/fd/3", "-map", "0:a:0", "-c:a", "copy", "-f", "null", "-")
+	args := append([]string{"-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1"}, genreInputArgs(genreAudioCodecs)...)
+	args = append(args, "-vn", "-i", "/dev/fd/3", "-map", "0:a:0", "-c:a", "copy", "-f", "null", "-")
 	return m.progressDuration(ctx, file, args)
 }
 
@@ -186,7 +245,7 @@ func (m ffmpegGenreAudio) packetDuration(ctx context.Context, file *os.File) (fl
 // the sample count so edit lists/gaps cannot distort the aggregation weights.
 // Stop just beyond the window budget even if a damaged segment decodes longer.
 func (m ffmpegGenreAudio) measureSegment(ctx context.Context, file *os.File, budget float64) (float64, error) {
-	args := append([]string{"-nostdin", "-v", "error", "-xerror", "-nostats", "-progress", "pipe:1", "-filter_threads", "1"}, genreInputArgs()...)
+	args := append([]string{"-nostdin", "-v", "error", "-xerror", "-nostats", "-progress", "pipe:1", "-filter_threads", "1"}, genreInputArgs(genreAudioCodecs)...)
 	args = append(args, "-i", "/dev/fd/3", "-map", "0:a:0", "-af", "asetpts=N/SR/TB", "-c:a", "pcm_s32le", "-threads", "1", "-t", genreSeconds(budget+1), "-f", "null", "-")
 	return m.progressDuration(ctx, file, args)
 }
@@ -228,7 +287,7 @@ func (m ffmpegGenreAudio) extract(ctx context.Context, file *os.File, source gen
 		// re-encoding when the original stream cannot be remuxed into WAV.
 		codec, format = "pcm_s32le", "wav"
 	}
-	args := append([]string{"-nostdin", "-y", "-v", "error", "-xerror", "-filter_threads", "1"}, genreInputArgs()...)
+	args := append([]string{"-nostdin", "-y", "-v", "error", "-xerror", "-filter_threads", "1"}, genreInputArgs(genreAudioCodecs)...)
 	// Raw streams can have unreliable byte-offset seeking, especially VBR
 	// files without a seek table. Seek by timestamps on the output side. With
 	// stream copying FFmpeg only walks compressed packets; the exceptional PCM
@@ -236,7 +295,7 @@ func (m ffmpegGenreAudio) extract(ctx context.Context, file *os.File, source gen
 	if !source.rawStream {
 		args = append(args, "-ss", genreSeconds(window.start))
 	}
-	args = append(args, "-i", "/dev/fd/3")
+	args = append(args, "-vn", "-i", "/dev/fd/3")
 	if source.rawStream {
 		args = append(args, "-ss", genreSeconds(window.start))
 	}
@@ -281,60 +340,69 @@ func (a *genreAnalysis) prepareGenreSegment(ctx context.Context, source *os.File
 	pcmFallback := false
 	for attempt := 0; attempt < genreSegmentAttempts; attempt++ {
 		if err := preparation.Err(); err != nil {
-			return nil, 0, 0, genreMediaContextError(ctx, err)
+			return nil, 0, 0, genreSegmentStage("genre.audio.prepare", index+1, attempt+1, genreMediaContextError(ctx, err))
 		}
 		if err := removeFileForCleanup(output); err != nil {
-			return nil, 0, 0, fmt.Errorf("remove previous genre segment: %w", err)
+			return nil, 0, 0, genreSegmentStage("genre.audio.cleanup", index+1, attempt+1, err)
 		}
 		window := genreSegmentWindow(info.duration, duration, index)
 		err := a.media.extract(preparation, source, info, window, output, a.limits.maxBytes, pcmFallback)
 		if err != nil {
 			if errors.Is(err, errGenreInvalidMedia) && !pcmFallback {
+				captureGenreError(ctx, genreSegmentStage("genre.audio.extract", index+1, attempt+1, err), "genre.audio.extract", map[string]string{"outcome": "retrying_pcm"})
 				pcmFallback = true
 				continue
 			}
-			return nil, 0, 0, genreMediaContextError(ctx, err)
+			return nil, 0, 0, genreSegmentStage("genre.audio.extract", index+1, attempt+1, genreMediaContextError(ctx, err))
 		}
 		segment, err := os.Open(output)
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("open genre segment: %w", err)
+			return nil, 0, 0, genreSegmentStage("genre.audio.segment_open", index+1, attempt+1, err)
 		}
 		stat, err := segment.Stat()
 		if err != nil {
-			segment.Close()
-			return nil, 0, 0, fmt.Errorf("stat genre segment: %w", err)
+			closeGenreSegment(ctx, segment, index+1)
+			return nil, 0, 0, genreSegmentStage("genre.audio.segment_stat", index+1, attempt+1, err)
 		}
 		if stat.Size() > a.limits.maxBytes || stat.Size() == 0 {
-			segment.Close()
+			closeGenreSegment(ctx, segment, index+1)
 			duration *= 0.5
 			continue
 		}
 		measuredDuration, err := a.media.measureSegment(preparation, segment, budget)
 		if err != nil {
-			segment.Close()
+			closeGenreSegment(ctx, segment, index+1)
 			if errors.Is(err, errGenreInvalidMedia) {
 				if stat.Size() >= a.limits.maxBytes-a.limits.maxBytes/10 {
+					captureGenreError(ctx, genreSegmentStage("genre.audio.validate", index+1, attempt+1, err), "genre.audio.validate", map[string]string{"outcome": "retrying_smaller_window"})
 					duration *= 0.5
 					continue
 				}
 				if !pcmFallback {
+					captureGenreError(ctx, genreSegmentStage("genre.audio.validate", index+1, attempt+1, err), "genre.audio.validate", map[string]string{"outcome": "retrying_pcm"})
 					pcmFallback = true
 					continue
 				}
 			}
-			return nil, 0, 0, genreMediaContextError(ctx, err)
+			return nil, 0, 0, genreSegmentStage("genre.audio.validate", index+1, attempt+1, genreMediaContextError(ctx, err))
 		}
 		// Reject silently truncated output (e.g. FFmpeg stopped at -fs).
 		// The tolerance covers codec packet rounding, not missing windows.
 		if validGenreDuration(measuredDuration) && measuredDuration <= budget && measuredDuration >= duration-min(0.25, duration*0.1) {
 			return segment, stat.Size(), measuredDuration, nil
 		}
-		segment.Close()
+		closeGenreSegment(ctx, segment, index+1)
 		if validGenreDuration(measuredDuration) && measuredDuration < duration {
 			duration = measuredDuration * 0.8
 		} else {
 			duration *= 0.5
 		}
 	}
-	return nil, 0, 0, errGenreMediaLimits
+	return nil, 0, 0, genreSegmentStage("genre.audio.prepare", index+1, genreSegmentAttempts, errGenreMediaLimits)
+}
+
+func closeGenreSegment(ctx context.Context, segment *os.File, index int) {
+	if err := segment.Close(); err != nil {
+		captureGenreError(ctx, genreSegmentStage("genre.audio.segment_close", index, 0, err), "genre.audio.segment_close", nil)
+	}
 }

@@ -3,11 +3,16 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +110,85 @@ func TestGenreFFmpegSizeOnlyAnalysisUploadsFiveBoundedSegments(t *testing.T) {
 	current, err := os.ReadFile(source.Name())
 	if err != nil || string(current) != string(original) {
 		t.Fatalf("stored source changed: %v", err)
+	}
+}
+
+func TestGenreFFmpegEmbeddedArtwork(t *testing.T) {
+	media := genreFFmpegFixtureTools(t)
+	for _, format := range []string{"jpeg", "png"} {
+		t.Run(format, func(t *testing.T) {
+			cover := filepath.Join(t.TempDir(), "cover."+format)
+			f, err := os.Create(cover)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+			img.Set(0, 0, color.RGBA{R: 255, A: 255})
+			if format == "jpeg" {
+				err = jpeg.Encode(f, img, nil)
+			} else {
+				err = png.Encode(f, img)
+			}
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatalf("encode artwork: %v, close: %v", err, closeErr)
+			}
+			source := generateGenreFixture(t, media, "cover.mp3",
+				"sine=frequency=440:sample_rate=16000:duration=20",
+				"-i", cover, "-map", "0:a:0", "-map", "1:v:0",
+				"-c:a", "libmp3lame", "-c:v", "copy", "-disposition:v", "attached_pic")
+			original, err := os.ReadFile(source.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Confirm that the fixture really contains both audio and artwork.
+			streams, err := exec.Command(media.ffprobe, "-v", "error", "-show_entries",
+				"stream=codec_type", "-of", "csv=p=0", source.Name()).Output()
+			if err != nil || !strings.Contains(string(streams), "video") {
+				t.Fatalf("fixture missing artwork: %s (%v)", streams, err)
+			}
+			info, err := media.probe(context.Background(), source)
+			if err != nil || math.Abs(info.duration-20) > 0.3 || info.codec != "mp3" {
+				t.Fatalf("probe with artwork: %+v, %v", info, err)
+			}
+			store := newTestTrackStore(t)
+			t.Cleanup(func() { _ = store.db.Close() })
+			scores := genreTestScores(t)
+			calls := 0
+			a := newGenreTestAnalysis(t, store, func(audio string) (*http.Response, error) {
+				calls++
+				if audio != string(original) {
+					t.Fatal("ordinary track with artwork must be uploaded unchanged")
+				}
+				return genreTestResponse(http.StatusOK, scores), nil
+			})
+			a.media = media
+			if _, err := a.detectTrackAudio(context.Background(), source, int64(len(original)), "discogs-test"); err != nil || calls != 1 {
+				t.Fatalf("full track with artwork: %d calls, %v", calls, err)
+			}
+
+			calls = 0
+			verify := filepath.Join(t.TempDir(), "segment")
+			a = newGenreTestAnalysis(t, store, func(audio string) (*http.Response, error) {
+				calls++
+				if err := os.WriteFile(verify, []byte(audio), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				streams, err := exec.Command(media.ffprobe, "-v", "error", "-show_entries",
+					"stream=codec_type", "-of", "csv=p=0", verify).Output()
+				if err != nil || strings.TrimSpace(string(streams)) != "audio" {
+					t.Fatalf("segment must contain only audio: %s (%v)", streams, err)
+				}
+				return genreTestResponse(http.StatusOK, scores), nil
+			})
+			a.media = media
+			a.limits = genreAudioLimits{32 << 20, 10}
+			if _, err := a.detectTrackAudio(context.Background(), source, int64(len(original)), "discogs-test"); err != nil || calls != genreSegmentCount {
+				t.Fatalf("segmented track with artwork: %d calls, %v", calls, err)
+			}
+			unchanged, err := os.ReadFile(source.Name())
+			if err != nil || string(unchanged) != string(original) {
+				t.Fatalf("original with artwork changed: %v", err)
+			}
+		})
 	}
 }
