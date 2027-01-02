@@ -63,9 +63,6 @@ func (a *genreAnalysis) run(ctx context.Context) {
 				message := safeOperationalError(err)
 				if message != incident {
 					log.Printf("genre analysis paused for at least %s: %s", delay, message)
-					if !upstreamFailure || (upstream.status != 0 && upstream.status != http.StatusServiceUnavailable && upstream.status != http.StatusTooManyRequests) {
-						captureSentryError(ctx, err, "genre_analysis", "genre.scan")
-					}
 					incident = message
 				}
 			}
@@ -80,27 +77,37 @@ func (a *genreAnalysis) run(ctx context.Context) {
 }
 
 func (a *genreAnalysis) scan(ctx context.Context) (runErr error) {
+	reportCtx := ctx
 	defer func() {
 		if recover() != nil {
 			runErr = errors.New("genre analysis panicked during a scan")
+			captureGenreError(reportCtx, runErr, "genre.scan.panic", nil)
 		}
 	}()
 
 	model, err := a.detector.readyModel(ctx)
 	if err != nil {
+		if ctx.Err() == nil {
+			captureGenreError(ctx, err, "genre.detector.health", map[string]string{"analysis_revision": redactSentryText(a.revision)})
+		}
 		return err
 	}
 	started := time.Now()
 	repo := newDomainRepositories(a.store.db).genres
 	items, err := repo.tracksDueForGenreAnalysis(ctx, model, a.revision, started, genreScanBatchSize)
 	if err != nil {
-		return fmt.Errorf("select pending genre analyses: %w", err)
+		err = fmt.Errorf("select pending genre analyses: %w", err)
+		if ctx.Err() == nil {
+			captureGenreError(ctx, err, "genre.scan.select", map[string]string{"analysis_revision": redactSentryText(a.revision), "model_version": redactSentryText(model)})
+		}
+		return err
 	}
 	for _, item := range items {
 		if ctx.Err() != nil || time.Since(started) >= genreScanBudget {
 			break
 		}
-		if err := a.analyzeTrack(ctx, item, model); err != nil {
+		reportCtx = withGenreReportContext(ctx, trackGenreAnalysisKey{genreAudioTarget: item, modelVersion: model, revision: a.revision}, -1)
+		if err := a.analyzeTrack(reportCtx, item, model); err != nil {
 			return err
 		}
 	}
@@ -109,20 +116,30 @@ func (a *genreAnalysis) scan(ctx context.Context) (runErr error) {
 
 // analyzeTrack is also the execution path for a future operator-requested
 // rerun. The caller chooses the track; only the scheduler filters due tracks.
-func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget, model string) error {
+func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget, model string) (runErr error) {
 	key := trackGenreAnalysisKey{genreAudioTarget: item, modelVersion: model, revision: a.revision}
+	ctx = withGenreReportContext(ctx, key, -1)
+	defer func() {
+		if runErr != nil && ctx.Err() == nil {
+			captureGenreError(ctx, runErr, "genre.track", nil)
+		}
+	}()
 	file, info, err := openGenreAudio(a.store.songsDir, item.AudioFilePath)
 	if errors.Is(err, errGenreAudioUnsupported) {
-		return a.recordFailure(ctx, key, "unsupported_audio", false)
+		return a.recordFailure(ctx, key, genreStage("genre.audio.open", err), "unsupported_audio", false)
 	}
 	if err != nil {
-		captureSentryError(ctx, err, "genre_analysis", "genre.audio.open")
-		return a.recordFailure(ctx, key, "local_audio_unavailable", true)
+		return a.recordFailure(ctx, key, genreStage("genre.audio.open", err), "local_audio_unavailable", true)
 	}
-	defer file.Close()
+	ctx = withGenreReportContext(ctx, key, info.Size())
+	defer func() {
+		if err := file.Close(); err != nil {
+			captureGenreError(ctx, err, "genre.audio.close", nil)
+		}
+	}()
 
 	if info.Size() == 0 {
-		return a.recordFailure(ctx, key, "empty_audio", false)
+		return a.recordFailure(ctx, key, genreStage("genre.audio.inspect", errors.New("empty audio file")), "empty_audio", false)
 	}
 	result, err := a.detectTrackAudio(ctx, file, info.Size(), model)
 	if err != nil {
@@ -131,19 +148,19 @@ func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget,
 		}
 		switch {
 		case errors.Is(err, errGenreInvalidMedia):
-			return a.recordFailure(ctx, key, errGenreInvalidMedia.Error(), false)
+			return a.recordFailure(ctx, key, err, errGenreInvalidMedia.Error(), false)
 		case errors.Is(err, errGenreMediaLimits):
-			return a.recordFailure(ctx, key, errGenreMediaLimits.Error(), false)
+			return a.recordFailure(ctx, key, err, errGenreMediaLimits.Error(), false)
 		case errors.Is(err, errGenreMediaTimeout):
-			return a.recordFailure(ctx, key, errGenreMediaTimeout.Error(), true)
+			return a.recordFailure(ctx, key, err, errGenreMediaTimeout.Error(), true)
 		}
 		var failure *genreDetectorError
 		if errors.As(err, &failure) {
 			switch failure.status {
 			case http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-				return a.recordFailure(ctx, key, failure.reason, false)
+				return a.recordFailure(ctx, key, err, failure.reason, false)
 			case http.StatusRequestTimeout, http.StatusGatewayTimeout:
-				return a.recordFailure(ctx, key, failure.reason, true)
+				return a.recordFailure(ctx, key, err, failure.reason, true)
 			}
 		}
 		return err
@@ -157,7 +174,7 @@ func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget,
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("recheck genre analysis audio: %w", err)
+		return genreStage("genre.audio.recheck", err)
 	}
 	if !current.Mode().IsRegular() || !os.SameFile(info, current) ||
 		current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
@@ -166,12 +183,12 @@ func (a *genreAnalysis) analyzeTrack(ctx context.Context, item genreAudioTarget,
 
 	labels, scores, err := encodeGenreScores(result)
 	if err != nil {
-		return err
+		return genreStage("genre.scores.encode", err)
 	}
 	if err := a.store.unitOfWork.WithinTransaction(ctx, func(repositories domainRepositories) error {
 		return repositories.genres.saveTrackGenreAnalysis(ctx, key, labels, scores, time.Now())
 	}); err != nil {
-		return fmt.Errorf("save genre analysis: %w", err)
+		return genreStage("genre.persistence.save", err)
 	}
 	return nil
 }
@@ -183,23 +200,26 @@ func (a *genreAnalysis) detectTrackAudio(ctx context.Context, file *os.File, siz
 	info, err := a.media.probe(probeContext, file)
 	cancel()
 	if err != nil {
-		return detectorGenreResult{}, genreMediaContextError(ctx, err)
+		return detectorGenreResult{}, genreStage("genre.audio.probe", genreMediaContextError(ctx, err))
 	}
 	if !validGenreDuration(info.duration) {
-		return detectorGenreResult{}, errGenreInvalidMedia
+		return detectorGenreResult{}, genreStage("genre.audio.probe", errGenreInvalidMedia)
 	}
 	if size <= a.limits.maxBytes && info.duration <= a.limits.maxSeconds {
-		return a.detector.detect(ctx, io.NewSectionReader(file, 0, size), size, model)
+		result, err := a.detector.detect(ctx, io.NewSectionReader(file, 0, size), size, model)
+		if err != nil {
+			return detectorGenreResult{}, genreStage("genre.detector.full_track", err)
+		}
+		return result, nil
 	}
 
 	directory, err := os.MkdirTemp("", "esketit-genre-*")
 	if err != nil {
-		return detectorGenreResult{}, fmt.Errorf("create genre segment directory: %w", err)
+		return detectorGenreResult{}, genreStage("genre.audio.temp_create", err)
 	}
 	defer func() {
 		if err := os.RemoveAll(directory); err != nil {
-			captureSentryError(ctx, fmt.Errorf("remove genre segment directory: %w", err), "genre_analysis", "genre.audio.cleanup")
-			log.Print("failed to clean up genre audio segment directory")
+			captureGenreError(ctx, err, "genre.audio.cleanup", nil)
 		}
 	}()
 	output := filepath.Join(directory, "segment")
@@ -207,29 +227,35 @@ func (a *genreAnalysis) detectTrackAudio(ctx context.Context, file *os.File, siz
 	for index := 0; index < genreSegmentCount; index++ {
 		segment, size, duration, err := a.prepareGenreSegment(ctx, file, info, output, index)
 		if err != nil {
-			return detectorGenreResult{}, err
+			return detectorGenreResult{}, genreSegmentStage("genre.audio.prepare", index+1, 0, err)
 		}
 		result, err := func() (detectorGenreResult, error) {
-			defer segment.Close()
+			defer closeGenreSegment(ctx, segment, index+1)
 			return a.detector.detect(ctx, io.NewSectionReader(segment, 0, size), size, model)
 		}()
 		if err != nil {
-			return detectorGenreResult{}, err
+			return detectorGenreResult{}, &genreStageError{operation: "genre.detector.segment", segment: index + 1, segmentBytes: size, segmentSeconds: duration, err: err}
 		}
 		if ctx.Err() != nil {
 			return detectorGenreResult{}, ctx.Err()
 		}
 		if err := aggregate.add(result, duration); err != nil {
-			return detectorGenreResult{}, err
+			return detectorGenreResult{}, genreSegmentStage("genre.scores.aggregate", index+1, 0, err)
 		}
 	}
-	return aggregate.result()
+	result, err := aggregate.result()
+	return result, genreStage("genre.scores.aggregate", err)
 }
 
-func (a *genreAnalysis) recordFailure(ctx context.Context, key trackGenreAnalysisKey, reason string, retry bool) error {
+func (a *genreAnalysis) recordFailure(ctx context.Context, key trackGenreAnalysisKey, cause error, reason string, retry bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	outcome := "terminal_failure"
+	if retry {
+		outcome = "retry_scheduled"
+	}
+	captureGenreError(ctx, cause, "genre.track.failure", map[string]string{"outcome": outcome, "failure_reason": reason})
 	var nextAttempt *time.Time
 	if retry {
 		when := time.Now().Add(genreTrackRetry)
@@ -237,7 +263,7 @@ func (a *genreAnalysis) recordFailure(ctx context.Context, key trackGenreAnalysi
 	}
 	err := newDomainRepositories(a.store.db).genres.saveTrackGenreFailure(ctx, key, reason, nextAttempt)
 	if err != nil {
-		return fmt.Errorf("save genre analysis failure: %w", err)
+		return genreStage("genre.persistence.failure", err)
 	}
 	log.Printf("genre analysis skipped track %d: %s", key.ID, reason)
 	return nil

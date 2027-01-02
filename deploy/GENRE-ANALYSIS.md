@@ -41,7 +41,12 @@ Preparation uses a private temporary directory and one segment at a time.
 Each probe and each window preparation has a one-minute deadline; there are at
 most eight extraction attempts per window. FFmpeg uses bounded diagnostics,
 single-threaded codecs, restricted local-file protocols and the detector's
-format and codec allowlists. It receives the already opened source descriptor,
+format and codec allowlists. FFprobe additionally permits JPEG and PNG artwork
+decoders because some versions open them even when only audio metadata is
+requested. The selected audio codec is still checked against the original audio
+allowlist, and FFmpeg extraction and validation retain that audio-only
+allowlist. Artwork is never included in generated segments.
+The tools receive the already opened source descriptor,
 not a reopened catalog path. FFmpeg's output size cap is approximate (a final
 packet or trailer can overshoot); the actual generated file is checked before
 any upload. All segments and their directory are removed when the track finishes,
@@ -53,6 +58,21 @@ The detector's request timeout, scan backoff, terminal HTTP 413/422 failure
 handling and one-hour retry for HTTP 408/504 still apply. Local preparation
 timeouts also receive a one-hour retry; missing tools, local resource failures
 and invalid detector responses pause the scan with its existing backoff.
+With `SENTRY_DSN` configured on the music server, Sentry captures every
+failed scan and track, including terminal failures, scheduled retries,
+detector connection/health failures and HTTP overload responses, FFmpeg
+extraction/validation failures that trigger local fallbacks, persistence,
+aggregation, and cleanup errors. Filter on `component:genre_analysis` and
+the `operation` tag; events include track ID, audio/model/analysis revision,
+input size, segment number and measured size/duration when available,
+attempt number, HTTP status, retry outcome, and fixed diagnostic categories
+with FFmpeg exit code and recognized codec identifiers. Events group by stage
+and error category or HTTP status, rather than track ID. Raw tool output,
+file names, media bytes, response bodies and credentials remain private.
+Normal cancellation, successful runs, and routine window resizing are not
+reported as errors. Existing failure reasons and retry policies are unchanged.
+Existing terminal records are not sent retroactively; reports occur on new
+attempts. Server logs retain scheduler and retry status messages.
 Successful segment responses are not checkpointed: a retry starts the track
 again. The five-minute scan budget is checked between tracks, so one segmented
 track can take longer than the scan budget (up to five existing HTTP timeouts

@@ -166,7 +166,13 @@ func (d genreDetector) request(ctx context.Context, method, path string, body io
 		}
 		return &genreDetectorError{reason: "genre detector connection failed or timed out"}
 	}
-	defer res.Body.Close()
+	defer func() {
+		if err := res.Body.Close(); err != nil {
+			captureGenreError(ctx, err, "genre.detector.response_close", map[string]string{
+				"detector_http_status": strconv.Itoa(res.StatusCode),
+			})
+		}
+	}()
 	if res.StatusCode != http.StatusOK {
 		return genreRequestFailure(res)
 	}
